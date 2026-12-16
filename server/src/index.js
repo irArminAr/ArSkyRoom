@@ -10,7 +10,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
-import { registerMeetingFeatureRoutes } from './features.js';
+import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -151,9 +151,16 @@ async function removeInactiveRooms() {
     if (expired.some((room) => room.lastActivityAt && Date.parse(room.lastActivityAt) > cutoff)) await persistStore();
     return 0;
   }
+  const removedRooms = store.rooms.filter((room) => expiredIds.has(room.id));
+  for (const room of removedRooms) {
+    const roomRecordings = store.recordings.filter((entry) => entry.roomId === room.id);
+    await cleanupRoomAssets(room.id, roomRecordings);
+  }
   store.rooms = store.rooms.filter((room) => !expiredIds.has(room.id));
+  store.attendance = store.attendance.filter((entry) => !expiredIds.has(entry.roomId));
+  store.recordings = store.recordings.filter((entry) => !expiredIds.has(entry.roomId));
   await persistStore();
-  console.log(`Removed ${expiredIds.size} room(s) unused for more than 3 days.`);
+  console.log(`Removed ${expiredIds.size} inactive room(s) and their stored assets.`);
   return expiredIds.size;
 }
 
