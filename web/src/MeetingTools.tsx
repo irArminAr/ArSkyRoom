@@ -608,6 +608,7 @@ export function MeetingWorkspace({
   const [activeTool, setActiveTool] = useState<ToolName>(null);
   const [localRole, setLocalRole] = useState<'owner' | 'admin' | 'default'>(role);
   const [allowedMediaSources, setAllowedMediaSources] = useState<number[]>([]);
+  const [mediaStateError, setMediaStateError] = useState('');
   const [requests, setRequests] = useState<PermissionRequestState>({ incoming: [], outgoing: [] });
   const [permissionMessage, setPermissionMessage] = useState('');
   const [permissionError, setPermissionError] = useState('');
@@ -661,11 +662,11 @@ export function MeetingWorkspace({
         if (!alive) return;
         setAllowedMediaSources(result.canPublishSources || []);
         if (result.role !== localRole) setLocalRole(result.role);
-        setPermissionError('');
+        setMediaStateError('');
       } catch (error) {
         if (alive) {
           setAllowedMediaSources([]);
-          if (error instanceof Error) setPermissionError(error.message);
+          setMediaStateError(error instanceof Error ? error.message : 'وضعیت مجوز رسانه دریافت نشد.');
         }
       }
     };
@@ -893,7 +894,7 @@ export function MeetingWorkspace({
           {activeTool === 'recordings' && isOwner && <RecordingPane code={code}/>}
           {activeTool === 'attendance' && isOwner && <AttendancePane code={code}/>}
         </div>
-        {(permissionMessage || permissionError) && <div className="meeting-inline-status">{permissionMessage && <span className="success-message"><Check size={13}/>{permissionMessage}</span>}{permissionError && <span className="error">{permissionError}</span>}</div>}
+        {(permissionMessage || permissionError || mediaStateError) && <div className="meeting-inline-status">{permissionMessage && <span className="success-message"><Check size={13}/>{permissionMessage}</span>}{permissionError && <span className="error">{permissionError}</span>}{mediaStateError && <span className="error">{mediaStateError}</span>}</div>}
       </main>
       <aside className="meeting-right-rail">
         <section className="meeting-side-section" id="arskyroom-participants-pane">

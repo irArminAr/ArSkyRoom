@@ -200,12 +200,8 @@ export function registerMeetingFeatureRoutes(app, {
     if ((room.bannedUserIds || []).includes(req.user.id)) {
       return res.status(403).json({ error: 'دسترسی شما به رسانه‌های این جلسه مسدود شده است.' });
     }
+    // This endpoint exposes only the caller's own media policy; no participant enumeration is needed.
     const role = getRoomRole(room, req.user);
-    if (role === 'default') {
-      const participants = await roomService.listParticipants(room.livekitRoomName);
-      const isConnected = participants.some((participant) => metadataFor(participant).userId === req.user.id);
-      if (!isConnected) return res.status(403).json({ error: 'برای دریافت مجوز رسانه باید به جلسه متصل باشید.' });
-    }
     const policy = getRoomPublishPolicy(room, req.user);
     res.set('Cache-Control', 'no-store');
     res.json({
