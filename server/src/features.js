@@ -269,7 +269,19 @@ export function registerMeetingFeatureRoutes(app, {
     const banned = (room.bannedUserIds || []).map((id) => store.users.find((entry) => entry.id === id))
       .filter(Boolean)
       .map((entry) => ({ id: entry.id, username: entry.username }));
-    res.json({ banned });
+    const restrictions = Object.entries(room.mediaRestrictionsByUserId || {})
+      .map(([userId, sources]) => {
+        const user = store.users.find((entry) => entry.id === userId);
+        const restrictedSources = Array.isArray(sources) ? sources : [];
+        return user ? {
+          id: user.id,
+          username: user.username,
+          microphone: restrictedSources.includes(2),
+          camera: restrictedSources.includes(1),
+        } : null;
+      })
+      .filter((entry) => entry && (entry.microphone || entry.camera));
+    res.json({ banned, restrictions });
   }));
 
   app.post('/api/rooms/:code/participants/:userId/moderation', auth(), asyncRoute(async (req, res) => {

@@ -17,6 +17,7 @@ type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: Permiss
 type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default'; microphoneEnabled: boolean; cameraEnabled: boolean };
 type RoomChatMessage = { id: string; userId: string; username: string; message: string; createdAt: string };
 type BannedUser = { id: string; username: string };
+type UserMediaRestriction = { id: string; username: string; microphone: boolean; camera: boolean };
 type MediaFile = { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'document' | 'link'; mimeType: string; size: number; createdAt: string; createdBy: string; url?: string };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
@@ -611,6 +612,7 @@ export function MeetingWorkspace({
   const [permissionError, setPermissionError] = useState('');
   const [closing, setClosing] = useState(false);
   const [bannedUsers, setBannedUsers] = useState<BannedUser[]>([]);
+  const [mediaRestrictions, setMediaRestrictions] = useState<UserMediaRestriction[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   useEffect(() => {
@@ -650,8 +652,9 @@ export function MeetingWorkspace({
 
   const refreshBans = useCallback(async () => {
     if (!isOwner) return;
-    const result = await api<{ banned: BannedUser[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
+    const result = await api<{ banned: BannedUser[]; restrictions: UserMediaRestriction[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
     setBannedUsers(result.banned || []);
+    setMediaRestrictions(result.restrictions || []);
   }, [code, isOwner]);
 
   useEffect(() => {
@@ -662,8 +665,11 @@ export function MeetingWorkspace({
     let alive = true;
     const poll = async () => {
       try {
-        const result = await api<{ banned: BannedUser[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
-        if (alive) setBannedUsers(result.banned || []);
+        const result = await api<{ banned: BannedUser[]; restrictions: UserMediaRestriction[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
+        if (alive) {
+          setBannedUsers(result.banned || []);
+          setMediaRestrictions(result.restrictions || []);
+        }
       } catch (error) {
         if (alive) setPermissionError(error instanceof Error ? error.message : 'فهرست مسدودها دریافت نشد.');
       }
@@ -881,8 +887,9 @@ export function MeetingWorkspace({
             onRequest={sendPermissionRequest}
             onRespond={respondToPermission}
             onChangeRole={changeParticipantRole}
-            bannedUsers={bannedUsers}
-            onModerate={moderateUser}
+          bannedUsers={bannedUsers}
+          mediaRestrictions={mediaRestrictions}
+          onModerate={moderateUser}
             message={permissionMessage}
             error={permissionError}
           />
@@ -920,6 +927,7 @@ function ParticipantsPane({
   onRespond,
   onChangeRole,
   bannedUsers,
+  mediaRestrictions,
   onModerate,
   message,
   error,
@@ -933,6 +941,7 @@ function ParticipantsPane({
   onRespond: (request: PermissionRequest, accepted: boolean) => void;
   onChangeRole: (target: RoomParticipant) => void;
   bannedUsers: BannedUser[];
+  mediaRestrictions: UserMediaRestriction[];
   onModerate: (userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'unmute_microphone' | 'mute_camera' | 'unmute_camera') => void;
   message: string;
   error: string;
@@ -971,8 +980,12 @@ function ParticipantsPane({
           </div>}
           {isOwner && person.userId && person.role !== 'owner' && expanded && <div className="participant-action-menu owner-controls">
             <b className="participant-menu-hint">کنترل‌های مالک جلسه</b>
-            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, person.microphoneEnabled ? 'mute_microphone' : 'unmute_microphone')}><Mic size={13}/> {person.microphoneEnabled ? 'بی‌صدا کردن میکروفون' : 'اجازهٔ میکروفون'}</button>
-            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, person.cameraEnabled ? 'mute_camera' : 'unmute_camera')}><Video size={13}/> {person.cameraEnabled ? 'خاموش‌کردن دوربین' : 'اجازهٔ دوربین'}</button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, mediaRestrictions.some(item => item.id === person.userId && item.microphone) ? 'unmute_microphone' : 'mute_microphone')}>
+              <Mic size={13}/>{mediaRestrictions.some(item => item.id === person.userId && item.microphone) ? 'رفع محدودیت میکروفون' : 'محدودکردن میکروفون'}
+            </button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, mediaRestrictions.some(item => item.id === person.userId && item.camera) ? 'unmute_camera' : 'mute_camera')}>
+              <Video size={13}/>{mediaRestrictions.some(item => item.id === person.userId && item.camera) ? 'رفع محدودیت دوربین' : 'محدودکردن دوربین'}
+            </button>
             <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'kick')}><X size={13}/> خروج موقت از جلسه</button>
             <button className="tool-chip danger-chip" onClick={() => onModerate(person.userId, person.name, 'ban')}><ShieldCheck size={13}/> مسدودکردن از جلسه</button>
             <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}>
