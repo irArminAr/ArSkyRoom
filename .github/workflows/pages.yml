@@ -60,6 +60,21 @@ jobs:
         env:
           VITE_API_URL: https://ar-skyroom-api-production.up.railway.app
         run: npm run build -- --mode github-pages
+      - name: Verify generated CSS assets
+        working-directory: web
+        run: |
+          node --input-type=module <<'NODE'
+          import { readdirSync, readFileSync } from 'node:fs';
+          const html = readFileSync('dist/index.html', 'utf8');
+          const cssFiles = readdirSync('dist/assets').filter((name) => name.endsWith('.css'));
+          if (!cssFiles.length || !/href="[^"]+\.css"/.test(html)) throw new Error('No CSS asset is linked from the generated page.');
+          const css = cssFiles.map((name) => readFileSync(`dist/assets/${name}`, 'utf8')).join('\n');
+          for (const marker of [':root', '.home', '.auth-page', '.meeting-workspace-body', '.ars-modal-backdrop']) {
+            if (!css.includes(marker)) throw new Error(`Required stylesheet selector missing: ${marker}`);
+          }
+          if (css.length < 15000) throw new Error('Generated stylesheet is unexpectedly small; global styles may be missing.');
+          console.log(`Verified ${cssFiles.length} CSS bundle(s), ${css.length} CSS characters.`);
+          NODE
       - name: Smoke-test API and LiveKit
         env:
           API_URL: https://ar-skyroom-api-production.up.railway.app
