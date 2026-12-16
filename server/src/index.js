@@ -14,6 +14,7 @@ import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
 import { getRoomRole, getRoomPublishPolicy, mediaSourcesForPermission } from './permissions.js';
 import { toPublicRoom } from './room-public.js';
 import { createSerialWriteQueue } from './persistence.js';
+import { hydrateStoreState } from './store-state.js';
 import { createRegistrationQueue, normalizeUsername } from './registration.js';
 import { createCloudflareIceServers } from './turn.js';
 
@@ -35,8 +36,9 @@ const runRegistration = createRegistrationQueue();
 async function initStore() {
   await mkdir(DATA_DIR, { recursive: true });
   try {
-    store = JSON.parse(await readFile(DATA_FILE, 'utf8'));
-    if (!Array.isArray(store.users) || !Array.isArray(store.rooms)) throw new Error('Invalid data store');
+    const persistedStore = JSON.parse(await readFile(DATA_FILE, 'utf8'));
+    if (!Array.isArray(persistedStore.users) || !Array.isArray(persistedStore.rooms)) throw new Error('Invalid data store');
+    hydrateStoreState(store, persistedStore);
     store.attendance = Array.isArray(store.attendance) ? store.attendance : [];
     store.recordings = Array.isArray(store.recordings) ? store.recordings : [];
     store.webhookEvents = Array.isArray(store.webhookEvents) ? store.webhookEvents : [];
@@ -87,7 +89,7 @@ async function initStore() {
     await persistStore();
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('Starting with a fresh local data store:', error.message);
-    store = { users: [], rooms: [] };
+    hydrateStoreState(store, { users: [], rooms: [] });
     await persistStore();
   }
 }
