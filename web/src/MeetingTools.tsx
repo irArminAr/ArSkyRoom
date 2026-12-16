@@ -140,7 +140,7 @@ function SkyroomStage({
   </section>;
 }
 
-function ChatPane({ user, code }: { user: User; code: string }) {
+function ChatPane({ user, code, isModerator }: { user: User; code: string; isModerator: boolean }) {
   const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
@@ -173,6 +173,18 @@ function ChatPane({ user, code }: { user: User; code: string }) {
     const element = listRef.current;
     if (element && shouldStickToBottom.current) element.scrollTop = element.scrollHeight;
   }, [chatMessages]);
+
+  async function deleteMessage(messageId: string) {
+    if (!isModerator) return;
+    if (!window.confirm('این پیام از گفتگوی جلسه حذف شود؟')) return;
+    setError('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' });
+      setChatMessages(current => current.filter(message => message.id !== messageId));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'حذف پیام انجام نشد.');
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -211,6 +223,7 @@ function ChatPane({ user, code }: { user: User; code: string }) {
             <time>{new Date(message.createdAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time>
           </div>
           <p>{message.message}</p>
+          {isModerator && <button type="button" className="skyroom-chat-delete" title="حذف پیام" onClick={() => void deleteMessage(message.id)}><Trash2 size={12}/></button>}
         </article>;
       })}
     </div>
@@ -232,7 +245,7 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
   const [tab, setTab] = useState<'upload' | 'link' | 'list'>('list');
   const [linkUrl, setLinkUrl] = useState('');
   const [linkName, setLinkName] = useState('');
-  const [preview, setPreview] = useState<{ file: MediaFile; url: string } | null>(null);
+  const [preview, setPreview] = useState<{ file: MediaFile; url: string; blob: Blob } | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -310,7 +323,7 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
     try {
       const blob = await apiBlob(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}/download`);
       const url = URL.createObjectURL(blob);
-      setPreview({ file, url });
+      setPreview({ file, url, blob });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'نمایش فایل انجام نشد.');
     } finally {
@@ -392,7 +405,7 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
         {preview.file.kind === 'video' && <video src={preview.url} controls playsInline/>}
         {preview.file.kind === 'audio' && <audio src={preview.url} controls/>}
         {preview.file.kind === 'document' && preview.file.name.toLowerCase().endsWith('.pptx')
-          ? <PptxViewer src={preview.url} options={{ mode: 'slideshow', scale: 'contain', textDirection: 'auto', dir: 'rtl' }}/>
+          ? <PptxViewer src={preview.blob} options={{ mode: 'slideshow', scale: 'contain', textDirection: 'auto', dir: 'rtl' }}/>
           : preview.file.kind === 'document' && <iframe src={preview.url} title={preview.file.name}/>}
       </div>
     </div>}
@@ -865,7 +878,7 @@ export function MeetingWorkspace({
         </section>
         <section className="meeting-side-section chat-side-section">
           <header className="meeting-side-heading"><b><BookOpen size={14}/> گفتگوی زنده</b><span>{requests.incoming.filter(request => request.status === 'pending').length || ''}</span></header>
-          <ChatPane user={user} code={code}/>
+          <ChatPane user={user} code={code} isModerator={isModerator}/>
         </section>
       </aside>
     </div>
@@ -1030,7 +1043,19 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   }, []);
 
   const pointFromEvent = (event: PointerEvent<SVGSVGElement>): Point => {
-    const rect = event.currentTarget.getBoundingClientRect();
+    const svg = event.currentTarget;
+    const matrix = svg.getScreenCTM();
+    if (matrix) {
+      const point = svg.createSVGPoint();
+      point.x = event.clientX;
+      point.y = event.clientY;
+      const local = point.matrixTransform(matrix.inverse());
+      return {
+        x: Math.max(0, Math.min(1, local.x / 1000)),
+        y: Math.max(0, Math.min(1, local.y / 600)),
+      };
+    }
+    const rect = svg.getBoundingClientRect();
     return {
       x: Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(rect.width, 1))),
       y: Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(rect.height, 1))),
@@ -1140,7 +1165,7 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   };
 
   return <div className="tool-pane whiteboard-pane">
-    <div className="whiteboard-board-layout">
+    <div className={canEdit ? 'whiteboard-board-layout editable' : 'whiteboard-board-layout read-only'}>
       {canEdit && <div className="whiteboard-toolbar whiteboard-tool-rail">
         <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} title="قلم" onClick={() => setTool('pen')}><PenLine size={15}/></button>
         <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} title="پاک‌کن" onClick={() => setTool('eraser')}><Square size={15}/></button>

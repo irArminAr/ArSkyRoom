@@ -82,3 +82,8 @@ undefined
   .whiteboard-tool-rail .tool-chip,.whiteboard-tool-rail .color-control{width:31px;height:31px;min-height:31px}
   .whiteboard-tool-rail .width-control-vertical{height:62px}
 }
+
+.whiteboard-board-layout.read-only{grid-template-columns:minmax(0,1fr)}
+.skyroom-chat-delete{position:absolute;top:7px;left:7px;display:grid;place-items:center;width:22px;height:22px;border:1px solid #ff778344;border-radius:6px;background:#ff778311;color:#ffb1bd;cursor:pointer;opacity:.7}
+.skyroom-chat-message{position:relative}
+.skyroom-chat-delete:hover{opacity:1;background:#ff778322}
