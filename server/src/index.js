@@ -74,7 +74,12 @@ const app = express();
 app.disable('x-powered-by');
 app.use(helmet({ crossOriginEmbedderPolicy: false }));
 app.use(cors({ origin: (process.env.FRONTEND_ORIGIN || 'http://localhost:5173').split(',').map((v) => v.trim()), credentials: false }));
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({
+  limit: '1mb',
+  // LiveKit webhook signatures cover the exact raw body; leave its content untouched for express.raw().
+  type: (req) => !req.path.startsWith('/api/livekit/webhook')
+    && Boolean(req.is(['application/json', 'application/*+json'])),
+}));
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
