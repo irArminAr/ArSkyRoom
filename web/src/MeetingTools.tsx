@@ -14,7 +14,7 @@ type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | '
 type PermissionKind = 'microphone' | 'camera' | 'screen';
 type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired'; createdAt: string; expiresAt: string };
 type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: PermissionRequest[] };
-type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default' };
+type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default'; accountRole: 'admin' | 'default' };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
   id: string;
@@ -94,11 +94,13 @@ export function MeetingWorkspace({
       let metadata: Record<string, unknown> = {};
       try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
       const participantRole = metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default';
+      const accountRole = metadata.accountRole === 'admin' ? 'admin' : 'default';
       return {
         identity: participant.identity,
         name: participant.name || String(metadata.username || participant.identity),
         userId: String(metadata.userId || ''),
         role: participantRole,
+        accountRole,
       } as RoomParticipant;
     }), [liveParticipants, room.localParticipant.identity]);
 
@@ -301,7 +303,7 @@ function ParticipantsPane({
           <button className="tool-chip" onClick={() => onRequest(person, 'microphone')}><Mic size={13}/> صدا</button>
           <button className="tool-chip" onClick={() => onRequest(person, 'camera')}><Video size={13}/> دوربین</button>
           <button className="tool-chip" onClick={() => onRequest(person, 'screen')}><MonitorUp size={13}/> صفحه</button>
-          {isOwner && person.userId && <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}><UserCog size={13}/>{person.role === 'admin' ? 'لغو مدیریت' : 'ارتقای مدیر'}</button>}
+          {isOwner && person.userId && person.accountRole !== 'admin' && <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}><UserCog size={13}/>{person.role === 'admin' ? 'لغو مدیریت' : 'ارتقای مدیر'}</button>}
         </div>}
       </article>)}
     </div>}
