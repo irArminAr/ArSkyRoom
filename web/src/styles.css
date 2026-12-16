@@ -87,3 +87,7 @@ undefined
 .skyroom-chat-delete{position:absolute;top:7px;left:7px;display:grid;place-items:center;width:22px;height:22px;border:1px solid #ff778344;border-radius:6px;background:#ff778311;color:#ffb1bd;cursor:pointer;opacity:.7}
 .skyroom-chat-message{position:relative}
 .skyroom-chat-delete:hover{opacity:1;background:#ff778322}
+
+.whiteboard-canvas.panning{cursor:grab}
+.whiteboard-canvas.panning:active{cursor:grabbing}
+.whiteboard-tool-rail .tool-chip:disabled{opacity:.35;cursor:not-allowed}

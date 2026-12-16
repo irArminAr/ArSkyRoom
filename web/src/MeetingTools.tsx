@@ -5,7 +5,7 @@ import { Room as LiveKitRoomClass, RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
-  CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Headphones, Image, Link2, Loader2, Maximize, Mic, MonitorUp, Music2, PenLine,
+  CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Hand, Headphones, Image, Link2, Loader2, Maximize, Mic, MonitorUp, Music2, PenLine,
   Presentation, Radio, Settings, Square, Trash2, Type, Undo2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
@@ -997,13 +997,15 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [color, setColor] = useState('#e9edf7');
   const [width, setWidth] = useState(4);
-  const [tool, setTool] = useState<'pen' | 'eraser' | 'text'>('pen');
+  const [tool, setTool] = useState<'pen' | 'eraser' | 'text' | 'pan'>('pen');
   const [draft, setDraft] = useState<WhiteboardStroke | null>(null);
   const draftRef = useRef<WhiteboardStroke | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const panDragRef = useRef<{ pointerX: number; pointerY: number; originX: number; originY: number } | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const canvasWrapRef = useRef<HTMLDivElement>(null);
 
@@ -1063,8 +1065,18 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   };
 
   function startStroke(event: PointerEvent<SVGSVGElement>) {
-    if (!canEdit || busy) return;
+    if ((!canEdit && tool !== 'pan') || busy) return;
     event.preventDefault();
+    if (tool === 'pan') {
+      event.currentTarget.setPointerCapture(event.pointerId);
+      panDragRef.current = {
+        pointerX: event.clientX,
+        pointerY: event.clientY,
+        originX: pan.x,
+        originY: pan.y,
+      };
+      return;
+    }
     const first = pointFromEvent(event);
     const text = tool === 'text' ? window.prompt('متن موردنظر برای درج روی تخته:')?.trim() : undefined;
     if (tool === 'text' && !text) return;
@@ -1086,6 +1098,15 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   }
 
   function moveStroke(event: PointerEvent<SVGSVGElement>) {
+    if (tool === 'pan' && panDragRef.current) {
+      event.preventDefault();
+      const drag = panDragRef.current;
+      setPan({
+        x: drag.originX + event.clientX - drag.pointerX,
+        y: drag.originY + event.clientY - drag.pointerY,
+      });
+      return;
+    }
     if (!draftRef.current || draftRef.current.tool === 'text') return;
     event.preventDefault();
     const next = { ...draftRef.current, points: [...draftRef.current.points, pointFromEvent(event)].slice(-300) };
@@ -1094,6 +1115,10 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   }
 
   async function finishStroke() {
+    if (panDragRef.current) {
+      panDragRef.current = null;
+      return;
+    }
     const finished = draftRef.current;
     if (!finished) return;
     draftRef.current = null;
@@ -1165,24 +1190,25 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   };
 
   return <div className="tool-pane whiteboard-pane">
-    <div className={canEdit ? 'whiteboard-board-layout editable' : 'whiteboard-board-layout read-only'}>
-      {canEdit && <div className="whiteboard-toolbar whiteboard-tool-rail">
-        <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} title="قلم" onClick={() => setTool('pen')}><PenLine size={15}/></button>
-        <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} title="پاک‌کن" onClick={() => setTool('eraser')}><Square size={15}/></button>
-        <button className={tool === 'text' ? 'tool-chip selected' : 'tool-chip'} title="نوشتن متن" onClick={() => setTool('text')}><Type size={15}/></button>
-        <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={event => { setColor(event.target.value); setTool('pen'); }}/></label>
-        <label className="width-control width-control-vertical"><input aria-label="ضخامت قلم" type="range" min="1" max="12" value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
-        <button className="tool-chip" title="برگرداندن آخرین حرکت" onClick={() => void undoLastStroke()} disabled={busy || strokes.length === 0}><Undo2 size={15}/></button>
+    <div className="whiteboard-board-layout">
+      <div className="whiteboard-toolbar whiteboard-tool-rail">
+        <button className={tool === 'pan' ? 'tool-chip selected' : 'tool-chip'} title="جابجایی تخته" onClick={() => setTool('pan')}><Hand size={15}/></button>
+        <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} title="قلم" onClick={() => setTool('pen')} disabled={!canEdit}><PenLine size={15}/></button>
+        <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} title="پاک‌کن" onClick={() => setTool('eraser')} disabled={!canEdit}><Square size={15}/></button>
+        <button className={tool === 'text' ? 'tool-chip selected' : 'tool-chip'} title="نوشتن متن" onClick={() => setTool('text')} disabled={!canEdit}><Type size={15}/></button>
+        <label className="color-control" title="رنگ قلم"><input type="color" value={color} disabled={!canEdit} onChange={event => { setColor(event.target.value); setTool('pen'); }}/></label>
+        <label className="width-control width-control-vertical"><input aria-label="ضخامت قلم" type="range" min="1" max="12" value={width} disabled={!canEdit} onChange={event => setWidth(Number(event.target.value))}/></label>
+        <button className="tool-chip" title="برگرداندن آخرین حرکت" onClick={() => void undoLastStroke()} disabled={!canEdit || busy || strokes.length === 0}><Undo2 size={15}/></button>
         <button className="tool-chip" title="کوچک‌نمایی" onClick={() => setZoom(value => Math.max(0.65, Number((value - 0.15).toFixed(2))))}><ZoomOut size={15}/></button>
         <span className="whiteboard-zoom-value">{Math.round(zoom * 100)}%</span>
         <button className="tool-chip" title="بزرگ‌نمایی" onClick={() => setZoom(value => Math.min(2.5, Number((value + 0.15).toFixed(2))))}><ZoomIn size={15}/></button>
         <button className="tool-chip" title={fullscreen ? 'خروج از تمام‌صفحه' : 'تمام‌صفحه'} onClick={() => void toggleFullscreen()}><Maximize size={15}/></button>
-        <button className="tool-chip danger-chip" title="پاک‌کردن همه" onClick={() => void clearBoard()} disabled={busy}><Trash2 size={15}/></button>
-      </div>}
+        <button className="tool-chip danger-chip" title="پاک‌کردن همه" onClick={() => void clearBoard()} disabled={!canEdit || busy}><Trash2 size={15}/></button>
+      </div>
       <div className="whiteboard-canvas-wrap" ref={canvasWrapRef}>
         {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
-        <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
-          style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+        <svg className={tool === 'pan' ? 'whiteboard-canvas panning' : canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
+          style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`, transformOrigin: 'center center' }}
           onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
           onPointerCancel={finishStroke} onContextMenu={event => event.preventDefault()}>
           <rect x="0" y="0" width="1000" height="600" fill="#030509"/>
