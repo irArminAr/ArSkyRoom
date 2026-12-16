@@ -103,3 +103,6 @@
   .whiteboard-canvas-wrap{min-height:220px}
   .pdf-frame,.pptx-stage{height:340px}
 }
+
+.meeting-tools-loading{height:100%;min-height:180px;display:grid;place-items:center;color:#a89cff;font-size:11px}
+.attendance-actions{display:flex;align-items:center;gap:8px}
