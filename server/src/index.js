@@ -1,0 +1,292 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.resolve(__dirname, '../data');
+const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const PORT = Number(process.env.PORT || 4000);
+const JWT_SECRET = process.env.JWT_SECRET || 'local-only-change-me-before-deploying';
+const LIVEKIT_URL = process.env.LIVEKIT_URL || 'ws://localhost:7880';
+const LIVEKIT_HTTP_URL = LIVEKIT_URL.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:');
+const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || 'devkey';
+const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
+const roomService = new RoomServiceClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+
+let store = { users: [], rooms: [] };
+let writeQueue = Promise.resolve();
+
+async function initStore() {
+  await mkdir(DATA_DIR, { recursive: true });
+  try {
+    store = JSON.parse(await readFile(DATA_FILE, 'utf8'));
+    if (!Array.isArray(store.users) || !Array.isArray(store.rooms)) throw new Error('Invalid data store');
+    // Migrate the first prototype's name/email accounts to username-only accounts.
+    const seenUsernames = new Set();
+    store.users = store.users.map((user) => {
+      let username = normalizeUsername(user.username || user.name || user.email?.split('@')[0] || '').replace(/\s+/gu, '_').replace(/[^\p{L}\p{N}_.-]/gu, '');
+      if (!/^[\p{L}\p{N}_.-]{3,24}$/u.test(username) || seenUsernames.has(username)) {
+        username = `user${String(user.id || randomUUID()).replace(/[^a-f0-9]/gi, '').slice(0, 8)}`.toLowerCase();
+      }
+      seenUsernames.add(username);
+      return { ...user, username, name: undefined, email: undefined };
+    });
+    store.rooms = store.rooms.map((room) => ({
+      ...room,
+      // Existing random room codes remain valid; new rooms use their chosen address as code.
+      lastActivityAt: room.lastActivityAt || room.createdAt || new Date().toISOString(),
+    }));
+    await persistStore();
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('Starting with a fresh local data store:', error.message);
+    store = { users: [], rooms: [] };
+    await persistStore();
+  }
+}
+
+function persistStore() {
+  writeQueue = writeQueue.then(async () => {
+    const temp = `${DATA_FILE}.tmp`;
+    await writeFile(temp, JSON.stringify(store, null, 2), 'utf8');
+    await rename(temp, DATA_FILE);
+  });
+  return writeQueue;
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(helmet({ crossOriginEmbedderPolicy: false }));
+app.use(cors({ origin: (process.env.FRONTEND_ORIGIN || 'http://localhost:5173').split(',').map((v) => v.trim()), credentials: false }));
+app.use(express.json({ limit: '1mb' }));
+app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }));
+
+const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+const safeUser = ({ id, username, role, createdAt }) => ({ id, username, role, createdAt });
+const signToken = (user) => jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '7d', issuer: 'arskyroom' });
+
+function auth(required = true) {
+  return (req, res, next) => {
+    const header = req.headers.authorization || '';
+    const bearer = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!bearer) return required ? res.status(401).json({ error: 'برای ادامه وارد حساب کاربری شوید.' }) : next();
+    try {
+      const payload = jwt.verify(bearer, JWT_SECRET, { issuer: 'arskyroom' });
+      const user = store.users.find((entry) => entry.id === payload.sub);
+      if (!user) return res.status(401).json({ error: 'نشست شما معتبر نیست؛ دوباره وارد شوید.' });
+      req.user = user;
+      next();
+    } catch {
+      return res.status(401).json({ error: 'نشست شما منقضی یا نامعتبر است.' });
+    }
+  };
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'دسترسی مدیر لازم است.' });
+  next();
+}
+
+function normalizeUsername(value) {
+  return String(value || '').normalize('NFKC').trim().toLocaleLowerCase('en-US');
+}
+
+function normalizeRoomAddress(value) {
+  return String(value || '').normalize('NFC').trim().toLocaleLowerCase('fa-IR')
+    .replace(/[\s_]+/gu, '-')
+    .replace(/[^\p{L}\p{N}-]/gu, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+const ROOM_IDLE_LIMIT_MS = 3 * 24 * 60 * 60 * 1000;
+const MAX_ROOMS_PER_USER = 4;
+
+async function removeInactiveRooms() {
+  const cutoff = Date.now() - ROOM_IDLE_LIMIT_MS;
+  const expired = store.rooms.filter((room) => {
+    const lastUsed = Date.parse(room.lastActivityAt || room.createdAt || 0);
+    return Number.isFinite(lastUsed) && lastUsed < cutoff;
+  });
+  if (!expired.length) return 0;
+
+  const expiredIds = new Set();
+  for (const room of expired) {
+    try {
+      const liveRooms = await roomService.listRooms([room.livekitRoomName]);
+      const liveRoom = liveRooms.find((entry) => entry.name === room.livekitRoomName);
+      if (!liveRoom) {
+        expiredIds.add(room.id);
+        continue;
+      }
+      if (Number(liveRoom.numParticipants) > 0) {
+        // A meeting with connected participants is active, even if nobody requested a fresh token recently.
+        room.lastActivityAt = new Date().toISOString();
+        continue;
+      }
+      await roomService.deleteRoom(room.livekitRoomName);
+      expiredIds.add(room.id);
+    } catch (error) {
+      // Do not delete metadata when LiveKit cannot be checked; retry during the next cleanup cycle.
+      console.warn(`Could not verify or delete LiveKit room ${room.livekitRoomName}:`, error.message);
+    }
+  }
+  if (!expiredIds.size) {
+    if (expired.some((room) => room.lastActivityAt && Date.parse(room.lastActivityAt) > cutoff)) await persistStore();
+    return 0;
+  }
+  store.rooms = store.rooms.filter((room) => !expiredIds.has(room.id));
+  await persistStore();
+  console.log(`Removed ${expiredIds.size} room(s) unused for more than 3 days.`);
+  return expiredIds.size;
+}
+
+
+app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'Ar SkyRoom API', version: '0.2.0' }));
+
+app.post('/api/auth/register', asyncRoute(async (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password || '');
+  const confirmPassword = String(req.body?.confirmPassword || '');
+  if (!/^[\p{L}\p{N}_.-]{3,24}$/u.test(username)) {
+    return res.status(400).json({ error: 'نام کاربری باید ۳ تا ۲۴ نویسه و شامل حروف، عدد، نقطه، خط تیره یا زیرخط باشد.' });
+  }
+  if (password.length < 8) return res.status(400).json({ error: 'رمز عبور باید حداقل ۸ نویسه باشد.' });
+  if (password !== confirmPassword) return res.status(400).json({ error: 'تکرار رمز عبور با رمز اصلی یکسان نیست.' });
+  if (store.users.some((user) => user.username === username)) {
+    return res.status(409).json({ error: 'این نام کاربری قبلاً ثبت شده است.' });
+  }
+  const passwordHash = await bcrypt.hash(password, 12);
+  const user = {
+    id: randomUUID(), username, passwordHash,
+    role: store.users.length === 0 ? 'admin' : 'member',
+    createdAt: new Date().toISOString(),
+  };
+  store.users.push(user);
+  await persistStore();
+  res.status(201).json({ token: signToken(user), user: safeUser(user) });
+}));
+
+app.post('/api/auth/login', asyncRoute(async (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password || '');
+  const user = store.users.find((entry) => entry.username === username);
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
+  }
+  res.json({ token: signToken(user), user: safeUser(user) });
+}));
+
+app.get('/api/me', auth(), (req, res) => res.json({ user: safeUser(req.user) }));
+
+app.get('/api/rooms', auth(), asyncRoute(async (req, res) => {
+  await removeInactiveRooms();
+  const rooms = store.rooms
+    .filter((room) => room.ownerId === req.user.id || room.visibility === 'public')
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  res.json({ rooms });
+}));
+
+app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
+  await removeInactiveRooms();
+  const title = String(req.body?.title || '').trim().slice(0, 90);
+  const address = normalizeRoomAddress(req.body?.address || req.body?.slug || '');
+  const description = String(req.body?.description || '').trim().slice(0, 280);
+  const maxParticipants = Math.min(100, Math.max(2, Number(req.body?.maxParticipants) || 20));
+  const visibility = req.body?.visibility === 'public' ? 'public' : 'private';
+  if (title.length < 3) return res.status(400).json({ error: 'عنوان جلسه باید حداقل ۳ نویسه باشد.' });
+  if (address.length < 3 || address.length > 50 || !/^[\p{L}\p{N}](?:[\p{L}\p{N}-]{1,48}[\p{L}\p{N}])?$/u.test(address)) {
+    return res.status(400).json({ error: 'نشانی جلسه باید ۳ تا ۵۰ نویسه و فقط شامل حروف، عدد و خط تیره باشد.' });
+  }
+  const ownedRoomCount = store.rooms.filter((room) => room.ownerId === req.user.id).length;
+  if (ownedRoomCount >= MAX_ROOMS_PER_USER) {
+    return res.status(409).json({ error: 'هر کاربر حداکثر می‌تواند ۴ جلسه فعال داشته باشد. یکی از جلسه‌ها پس از ۳ روز عدم استفاده خودکار حذف می‌شود.' });
+  }
+  if (['login', 'dashboard', 'admin', 'room', 'api', 'assets', 'favicon.ico', 'robots.txt', 'sitemap.xml', 'manifest.json'].includes(address) || store.rooms.some((room) => normalizeRoomAddress(room.address || room.code) === address)) {
+    return res.status(409).json({ error: 'این نشانی رزرو شده یا قبلاً برای جلسه دیگری انتخاب شده است.' });
+  }
+  const id = randomUUID();
+  const now = new Date().toISOString();
+  const room = {
+    id, code: address, address, title, description, maxParticipants, visibility,
+    ownerId: req.user.id, ownerName: req.user.username,
+    livekitRoomName: `arskyroom-${id}`,
+    createdAt: now, lastActivityAt: now,
+  };
+
+  // Reserve the room in the store before awaiting LiveKit, preventing parallel requests from exceeding the limit.
+  store.rooms.push(room);
+  await persistStore();
+  try {
+    await roomService.createRoom({ name: room.livekitRoomName, maxParticipants });
+  } catch (error) {
+    store.rooms = store.rooms.filter((entry) => entry.id !== id);
+    await persistStore();
+    throw error;
+  }
+  res.status(201).json({ room });
+}));
+
+app.get('/api/rooms/:code', auth(), (req, res) => {
+  const requestedAddress = normalizeRoomAddress(req.params.code);
+  const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
+  if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
+  if (room.visibility === 'private' && room.ownerId !== req.user.id) return res.status(403).json({ error: 'این اتاق خصوصی است. لینک دعوت لازم است.' });
+  res.json({ room: { ...room, livekitRoomName: undefined } });
+});
+
+app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
+  const requestedAddress = normalizeRoomAddress(req.params.code);
+  const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
+  if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
+  const inviteCode = normalizeRoomAddress(req.body?.inviteCode || '');
+  if (room.visibility === 'private' && room.ownerId !== req.user.id && inviteCode !== normalizeRoomAddress(room.address || room.code)) {
+    return res.status(403).json({ error: 'برای ورود به این اتاق به لینک دعوت نیاز دارید.' });
+  }
+  room.lastActivityAt = new Date().toISOString();
+  await persistStore();
+  const activeRooms = await roomService.listRooms([room.livekitRoomName]);
+  if (activeRooms.length === 0) {
+    await roomService.createRoom({ name: room.livekitRoomName, maxParticipants: room.maxParticipants });
+  }
+  const identity = `${req.user.id.slice(0, 8)}-${randomBytes(4).toString('hex')}`;
+  const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
+    identity,
+    name: req.user.username,
+    ttl: '2h',
+    metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: req.user.role }),
+  });
+  accessToken.addGrant({ roomJoin: true, room: room.livekitRoomName, canPublish: true, canSubscribe: true, canPublishData: true });
+  const token = await accessToken.toJwt();
+  res.json({ token, serverUrl: LIVEKIT_URL, room: { id: room.id, code: room.code, title: room.title } });
+}));
+
+app.get('/api/admin/overview', auth(), requireAdmin, (_req, res) => {
+  res.json({
+    users: store.users.map(safeUser),
+    rooms: store.rooms.map((room) => ({ id: room.id, code: room.code, address: room.address || room.code, title: room.title, ownerName: room.ownerName, visibility: room.visibility, createdAt: room.createdAt, lastActivityAt: room.lastActivityAt })),
+    stats: { users: store.users.length, rooms: store.rooms.length, admins: store.users.filter((u) => u.role === 'admin').length },
+  });
+});
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'مسیر API پیدا نشد.' }));
+app.use((error, _req, res, _next) => {
+  console.error(error);
+  res.status(500).json({ error: 'خطای داخلی سرور. گزارش خطا در ترمینال ثبت شد.' });
+});
+
+await initStore();
+await removeInactiveRooms();
+setInterval(() => { removeInactiveRooms().catch((error) => console.error('Inactive room cleanup failed:', error)); }, 15 * 60 * 1000).unref();
+app.listen(PORT, () => {
+  console.log(`Ar SkyRoom API listening on http://localhost:${PORT}`);
+  if (JWT_SECRET === 'local-only-change-me-before-deploying') console.warn('WARNING: using development JWT_SECRET. Set a strong secret before public deployment.');
+});
