@@ -4,17 +4,26 @@ import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-rou
 import { LiveKitRoom, VideoConference } from '@livekit/components-react';
 import { Activity, ArrowLeft, BookOpen, Check, Copy, DoorOpen, Headphones, LockKeyhole, LogOut, MonitorUp, Plus, Radio, ShieldCheck, Sparkles, Users, Video } from 'lucide-react';
 import { api, clearSession, getSavedUser, getToken, Room, saveSession, User } from './api';
+import { MeetingWorkspace } from './MeetingTools';
 
 function App() {
   const [user, setUser] = useState<User | null>(getSavedUser());
+  const [authReady, setAuthReady] = useState(() => !getToken());
   useEffect(() => {
-    if (!getToken()) return;
+    if (!getToken()) {
+      setAuthReady(true);
+      return;
+    }
     api<{ user: User }>('/api/me').then(({ user: current }) => {
       setUser(current);
       localStorage.setItem('arskyroom_user', JSON.stringify(current));
-    }).catch(() => { clearSession(); setUser(null); });
+    }).catch(() => {
+      clearSession();
+      setUser(null);
+    }).finally(() => setAuthReady(true));
   }, []);
   const signOut = () => { clearSession(); setUser(null); };
+  if (!authReady) return <div className="app-loading"><Video size={28}/><b>در حال بررسی نشست کاربری…</b></div>;
   return <Routes>
     <Route path="/" element={<Home user={user} />} />
     <Route path="/login" element={user ? <Navigate to="/dashboard" replace /> : <Auth onAuth={setUser} />} />
@@ -131,7 +140,7 @@ function Meeting({ user }: { user: User }) {
   }, [code]);
   if (error) return <div className="meeting-state"><h2>ورود به جلسه ممکن نشد</h2><p>{error}</p><button className="btn btn-primary" onClick={() => nav('/dashboard')}>بازگشت به پیشخوان</button></div>;
   if (!details) return <div className="meeting-state">در حال اتصال به جلسه…</div>;
-  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect video audio onDisconnected={() => nav('/dashboard')}><VideoConference /></LiveKitRoom></div></main>;
+  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect video audio onDisconnected={() => nav('/dashboard')}><MeetingWorkspace user={user} room={details.room}><VideoConference /></MeetingWorkspace></LiveKitRoom></div></main>;
 }
 
 function Admin() {
