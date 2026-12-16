@@ -79,3 +79,14 @@ export function mediaSourcesForPermission(permission) {
   if (permission === 'screen') return [3, 4];
   return [];
 }
+
+export function trackMatchesMediaSource(track, wantedSource) {
+  const source = track?.source;
+  const sourceName = String(source ?? '').toLowerCase();
+  const wanted = Number(wantedSource);
+  return wanted === 2
+    ? Number(source) === 2 || sourceName.includes('microphone')
+    : wanted === 1
+      ? Number(source) === 1 || sourceName.includes('camera')
+      : false;
+}

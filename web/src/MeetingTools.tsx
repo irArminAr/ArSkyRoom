@@ -694,10 +694,10 @@ export function MeetingWorkspace({
         ban: `${username} از این جلسه مسدود شد.`,
         unban: `محدودیت ${username} برداشته شد.`,
         kick: `${username} از جلسه خارج شد.`,
-        mute_microphone: `میکروفون ${username} بی‌صدا شد.`,
-        unmute_microphone: `اجازهٔ میکروفون ${username} دوباره فعال شد.`,
-        mute_camera: `دوربین ${username} خاموش شد.`,
-        unmute_camera: `اجازهٔ دوربین ${username} دوباره فعال شد.`,
+        mute_microphone: `محدودیت مدیریتی میکروفون ${username} اعمال شد.`,
+        unmute_microphone: `محدودیت مدیریتی میکروفون ${username} برداشته شد؛ روشن کردن آن با خود کاربر است.`,
+        mute_camera: `محدودیت مدیریتی دوربین ${username} اعمال شد.`,
+        unmute_camera: `محدودیت مدیریتی دوربین ${username} برداشته شد؛ روشن کردن آن با خود کاربر است.`,
       };
       setPermissionMessage(messages[action] || 'عملیات انجام شد.');
       await refreshBans().catch(() => {});

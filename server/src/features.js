@@ -17,7 +17,7 @@ import {
 } from 'livekit-server-sdk';
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getRoomRole, getRoomPublishPolicy, isRoomModerator, isRoomOwner } from './permissions.js';
+import { getRoomRole, getRoomPublishPolicy, isRoomModerator, isRoomOwner, trackMatchesMediaSource } from './permissions.js';
 import { sanitizeWhiteboardStroke } from './whiteboard.js';
 import { createSerialWriteQueue } from './persistence.js';
 import { canFitSharedStorage, sharedStorageBytes } from './storage-quota.js';
@@ -401,18 +401,12 @@ export function registerMeetingFeatureRoutes(app, {
             canPublishData: true,
           },
         });
-        if (!isMute) continue;
         const tracks = Array.isArray(participant.tracks) ? participant.tracks : [];
         for (const track of tracks) {
-          const source = track.source;
-          const sourceName = String(source || '').toLowerCase();
-          const matchesSource = Number(source) === wantedSource ||
-            (wantedSource === 2 && sourceName.includes('microphone')) ||
-            (wantedSource === 1 && sourceName.includes('camera'));
           const trackSid = track.sid || track.trackSid;
-          if (!matchesSource || !trackSid) continue;
+          if (!trackMatchesMediaSource(track, wantedSource) || !trackSid) continue;
           await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, isMute);
-          if (isMute) mutedTracks += 1;
+          mutedTracks += 1;
         }
       }
       room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });

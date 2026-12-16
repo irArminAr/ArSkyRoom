@@ -7,6 +7,7 @@ import {
   roomRoleCapabilities,
   getRoomPublishPolicy,
   mediaSourcesForPermission,
+  trackMatchesMediaSource,
 } from './permissions.js';
 
 const room = {
@@ -100,4 +101,13 @@ test('a banned former admin loses moderator access in that room', () => {
   const bannedRoom = { ...room, bannedUserIds: ['admin-1'] };
   assert.equal(isRoomModerator(bannedRoom, { id: 'admin-1', role: 'admin' }), false);
   assert.equal(isRoomModerator(bannedRoom, { id: 'owner-1' }), true);
+});
+
+test('media track matching recognizes LiveKit numeric and named sources', () => {
+  assert.equal(trackMatchesMediaSource({ source: 2 }, 2), true);
+  assert.equal(trackMatchesMediaSource({ source: 'microphone' }, 2), true);
+  assert.equal(trackMatchesMediaSource({ source: 1 }, 1), true);
+  assert.equal(trackMatchesMediaSource({ source: 'camera' }, 1), true);
+  assert.equal(trackMatchesMediaSource({ source: 3 }, 2), false);
+  assert.equal(trackMatchesMediaSource({ source: 'screen_share' }, 1), false);
 });
