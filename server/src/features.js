@@ -423,11 +423,12 @@ export function registerMeetingFeatureRoutes(app, {
             canPublishData: true,
           },
         });
+        if (!isMute) continue;
         const tracks = Array.isArray(participant.tracks) ? participant.tracks : [];
         for (const track of tracks) {
           const trackSid = track.sid || track.trackSid;
           if (!trackMatchesMediaSource(track, wantedSource) || !trackSid) continue;
-          await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, isMute);
+          await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, true);
           mutedTracks += 1;
         }
       }

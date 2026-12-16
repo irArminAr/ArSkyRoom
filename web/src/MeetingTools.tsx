@@ -607,7 +607,7 @@ export function MeetingWorkspace({
   const code = meetingRoom.address || meetingRoom.code;
   const [activeTool, setActiveTool] = useState<ToolName>(null);
   const [localRole, setLocalRole] = useState<'owner' | 'admin' | 'default'>(role);
-  const [allowedMediaSources, setAllowedMediaSources] = useState<number[]>(role === 'default' ? [] : [1, 2, 3, 4]);
+  const [allowedMediaSources, setAllowedMediaSources] = useState<number[]>([]);
   const [requests, setRequests] = useState<PermissionRequestState>({ incoming: [], outgoing: [] });
   const [permissionMessage, setPermissionMessage] = useState('');
   const [permissionError, setPermissionError] = useState('');
