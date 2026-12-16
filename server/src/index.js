@@ -48,11 +48,16 @@ async function initStore() {
       ...room,
       // Existing random room codes remain valid; new rooms use their chosen address as code.
       lastActivityAt: room.lastActivityAt || room.createdAt || new Date().toISOString(),
+      adminUserIds: Array.isArray(room.adminUserIds) ? room.adminUserIds : [],
+      permissionRequests: Array.isArray(room.permissionRequests) ? room.permissionRequests : [],
+      mediaGrantsByIdentity: room.mediaGrantsByIdentity && typeof room.mediaGrantsByIdentity === 'object' ? room.mediaGrantsByIdentity : {},
       presentations: Array.isArray(room.presentations) ? room.presentations : [],
       whiteboardStrokes: Array.isArray(room.whiteboardStrokes) ? room.whiteboardStrokes : [],
       activePresentationId: room.activePresentationId || null,
       activePresentationPage: Number(room.activePresentationPage || 0),
     }));
+    // Migrate old member accounts to the least-privileged default role.
+    store.users = store.users.map((user) => ({ ...user, role: user.role === 'admin' ? 'admin' : 'default' }));
     await persistStore();
   } catch (error) {
     if (error.code !== 'ENOENT') console.warn('Starting with a fresh local data store:', error.message);
@@ -83,7 +88,12 @@ app.use(express.json({
 app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }));
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
-const safeUser = ({ id, username, role, createdAt }) => ({ id, username, role, createdAt });
+const safeUser = ({ id, username, role, createdAt }) => ({ id, username, role: role === 'admin' ? 'admin' : 'default', createdAt });
+function getMeetingRole(room, user) {
+  if (room.ownerId === user.id) return 'owner';
+  if (user.role === 'admin' || (room.adminUserIds || []).includes(user.id)) return 'admin';
+  return 'default';
+}
 const signToken = (user) => jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '7d', issuer: 'arskyroom' });
 
 function auth(required = true) {
@@ -191,7 +201,7 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const passwordHash = await bcrypt.hash(password, 12);
   const user = {
     id: randomUUID(), username, passwordHash,
-    role: store.users.length === 0 ? 'admin' : 'member',
+    role: store.users.length === 0 ? 'admin' : 'default',
     createdAt: new Date().toISOString(),
   };
   store.users.push(user);
@@ -242,6 +252,7 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const room = {
     id, code: address, address, title, description, maxParticipants, visibility,
     ownerId: req.user.id, ownerName: req.user.username,
+    adminUserIds: [], permissionRequests: [], mediaGrantsByIdentity: {},
     livekitRoomName: `arskyroom-${id}`,
     createdAt: now, lastActivityAt: now,
   };
@@ -263,8 +274,9 @@ app.get('/api/rooms/:code', auth(), (req, res) => {
   const requestedAddress = normalizeRoomAddress(req.params.code);
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
-  // Private rooms are unlisted: anyone who knows the exact meeting URL can open the invite link.
-  res.json({ room: { ...room, livekitRoomName: undefined } });
+  // Internal permission and identity maps are never exposed in the room payload.
+  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, ...publicRoom } = room;
+  res.json({ room: publicRoom });
 });
 
 app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
@@ -282,15 +294,47 @@ app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
     await roomService.createRoom({ name: room.livekitRoomName, maxParticipants: room.maxParticipants });
   }
   const identity = `${req.user.id.slice(0, 8)}-${randomBytes(4).toString('hex')}`;
+  const meetingRole = getMeetingRole(room, req.user);
   const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
     name: req.user.username,
     ttl: '2h',
-    metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: req.user.role }),
+    metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: meetingRole }),
   });
-  accessToken.addGrant({ roomJoin: true, room: room.livekitRoomName, canPublish: true, canSubscribe: true, canPublishData: true });
+  // Default participants may subscribe and receive control requests, but cannot publish media until they consent.
+  accessToken.addGrant({ roomJoin: true, room: room.livekitRoomName, canPublish: meetingRole !== 'default', canSubscribe: true, canPublishData: true });
   const token = await accessToken.toJwt();
-  res.json({ token, serverUrl: LIVEKIT_URL, room: { id: room.id, code: room.code, title: room.title } });
+  res.json({ token, serverUrl: LIVEKIT_URL, role: meetingRole, room: { id: room.id, code: room.code, title: room.title } });
+}));
+
+app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) => {
+  const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === normalizeRoomAddress(req.params.code));
+  if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
+  if (room.ownerId !== req.user.id) return res.status(403).json({ error: 'فقط مالک جلسه می‌تواند مدیر تعیین کند.' });
+  const target = store.users.find((entry) => entry.id === req.params.userId);
+  if (!target) return res.status(404).json({ error: 'کاربر پیدا نشد.' });
+  if (target.id === room.ownerId || target.role === 'admin') return res.status(409).json({ error: 'نقش مالک یا مدیر سامانه از این بخش قابل تغییر نیست.' });
+  const nextRole = req.body?.role === 'admin' ? 'admin' : 'default';
+  const admins = new Set(room.adminUserIds || []);
+  if (nextRole === 'admin') admins.add(target.id);
+  else admins.delete(target.id);
+  room.adminUserIds = [...admins];
+  await persistStore();
+  res.json({ userId: target.id, role: nextRole });
+}));
+
+app.delete('/api/rooms/:code', auth(), asyncRoute(async (req, res) => {
+  const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === normalizeRoomAddress(req.params.code));
+  if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+  if (room.ownerId !== req.user.id) return res.status(403).json({ error: 'فقط مالک این جلسه می‌تواند آن را ببندد.' });
+  await roomService.deleteRoom(room.livekitRoomName);
+  const recordings = store.recordings.filter((entry) => entry.roomId === room.id);
+  await cleanupRoomAssets(room.id, recordings);
+  store.rooms = store.rooms.filter((entry) => entry.id !== room.id);
+  store.attendance = (store.attendance || []).filter((entry) => entry.roomId !== room.id);
+  store.recordings = (store.recordings || []).filter((entry) => entry.roomId !== room.id);
+  await persistStore();
+  res.json({ closed: true });
 }));
 
 app.get('/api/admin/overview', auth(), requireAdmin, (_req, res) => {
@@ -302,7 +346,7 @@ app.get('/api/admin/overview', auth(), requireAdmin, (_req, res) => {
 });
 
 // Room collaboration modules: cloud recording, shared presentations, whiteboard and attendance.
-registerMeetingFeatureRoutes(app, { express, store, persistStore, auth, asyncRoute });
+registerMeetingFeatureRoutes(app, { express, store, persistStore, auth, asyncRoute, roomService });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'مسیر API پیدا نشد.' }));
 app.use((error, _req, res, _next) => {
