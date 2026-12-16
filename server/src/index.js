@@ -10,6 +10,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
+import { registerMeetingFeatureRoutes } from './features.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -30,6 +31,9 @@ async function initStore() {
   try {
     store = JSON.parse(await readFile(DATA_FILE, 'utf8'));
     if (!Array.isArray(store.users) || !Array.isArray(store.rooms)) throw new Error('Invalid data store');
+    store.attendance = Array.isArray(store.attendance) ? store.attendance : [];
+    store.recordings = Array.isArray(store.recordings) ? store.recordings : [];
+    store.webhookEvents = Array.isArray(store.webhookEvents) ? store.webhookEvents : [];
     // Migrate the first prototype's name/email accounts to username-only accounts.
     const seenUsernames = new Set();
     store.users = store.users.map((user) => {
@@ -44,6 +48,10 @@ async function initStore() {
       ...room,
       // Existing random room codes remain valid; new rooms use their chosen address as code.
       lastActivityAt: room.lastActivityAt || room.createdAt || new Date().toISOString(),
+      presentations: Array.isArray(room.presentations) ? room.presentations : [],
+      whiteboardStrokes: Array.isArray(room.whiteboardStrokes) ? room.whiteboardStrokes : [],
+      activePresentationId: room.activePresentationId || null,
+      activePresentationPage: Number(room.activePresentationPage || 0),
     }));
     await persistStore();
   } catch (error) {
@@ -280,6 +288,9 @@ app.get('/api/admin/overview', auth(), requireAdmin, (_req, res) => {
     stats: { users: store.users.length, rooms: store.rooms.length, admins: store.users.filter((u) => u.role === 'admin').length },
   });
 });
+
+// Room collaboration modules: cloud recording, shared presentations, whiteboard and attendance.
+registerMeetingFeatureRoutes(app, { express, store, persistStore, auth, asyncRoute });
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'مسیر API پیدا نشد.' }));
 app.use((error, _req, res, _next) => {
