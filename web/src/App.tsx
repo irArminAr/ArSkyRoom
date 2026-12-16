@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { LiveKitRoom, VideoConference } from '@livekit/components-react';
 import { Activity, ArrowLeft, BookOpen, Check, Copy, DoorOpen, Headphones, LockKeyhole, LogOut, MonitorUp, Plus, Radio, ShieldCheck, Sparkles, Users, Video } from 'lucide-react';
 import { api, clearSession, getSavedUser, getToken, Room, saveSession, User } from './api';
-import { MeetingWorkspace } from './MeetingTools';
+const MeetingWorkspace = lazy(() => import('./MeetingTools').then(module => ({ default: module.MeetingWorkspace })));
 
 function App() {
   const [user, setUser] = useState<User | null>(getSavedUser());
@@ -140,7 +140,7 @@ function Meeting({ user }: { user: User }) {
   }, [code]);
   if (error) return <div className="meeting-state"><h2>ورود به جلسه ممکن نشد</h2><p>{error}</p><button className="btn btn-primary" onClick={() => nav('/dashboard')}>بازگشت به پیشخوان</button></div>;
   if (!details) return <div className="meeting-state">در حال اتصال به جلسه…</div>;
-  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect video audio onDisconnected={() => nav('/dashboard')}><MeetingWorkspace user={user} room={details.room}><VideoConference /></MeetingWorkspace></LiveKitRoom></div></main>;
+  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect video audio onDisconnected={() => nav('/dashboard')}><Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}><MeetingWorkspace user={user} room={details.room}><VideoConference /></MeetingWorkspace></Suspense></LiveKitRoom></div></main>;
 }
 
 function Admin() {
