@@ -5,8 +5,8 @@ import { Room as LiveKitRoomClass, RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
-  CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Headphones, Image, Link2, Loader2, Mic, MonitorUp, Music2, PenLine,
-  Presentation, Radio, Settings, Square, Trash2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
+  CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Headphones, Image, Link2, Loader2, Maximize, Mic, MonitorUp, Music2, PenLine,
+  Presentation, Radio, Settings, Square, Trash2, Type, Undo2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
 
@@ -23,7 +23,8 @@ type WhiteboardStroke = {
   id: string;
   color: string;
   width: number;
-  tool: 'pen' | 'eraser';
+  tool: 'pen' | 'eraser' | 'text';
+  text?: string;
   points: Point[];
   username?: string;
   createdAt?: string;
@@ -980,12 +981,15 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [color, setColor] = useState('#e9edf7');
   const [width, setWidth] = useState(4);
-  const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
+  const [tool, setTool] = useState<'pen' | 'eraser' | 'text'>('pen');
   const [draft, setDraft] = useState<WhiteboardStroke | null>(null);
   const draftRef = useRef<WhiteboardStroke | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [zoom, setZoom] = useState(1);
+  const [fullscreen, setFullscreen] = useState(false);
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -1003,6 +1007,8 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
         const message = JSON.parse(decoder.decode(payload));
         if (message.type === 'stroke' && message.stroke?.id) {
           setStrokes(current => current.some(s => s.id === message.stroke.id) ? current : [...current, message.stroke].slice(-500));
+        } else if (message.type === 'remove' && message.id) {
+          setStrokes(current => current.filter(stroke => stroke.id !== message.id));
         } else if (message.type === 'clear') {
           setStrokes([]);
         }
@@ -1013,6 +1019,12 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
     room.on(RoomEvent.DataReceived, onData);
     return () => { room.off(RoomEvent.DataReceived, onData); };
   }, [room]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => setFullscreen(document.fullscreenElement === canvasWrapRef.current);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   const pointFromEvent = (event: PointerEvent<SVGSVGElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -1025,23 +1037,28 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   function startStroke(event: PointerEvent<SVGSVGElement>) {
     if (!canEdit || busy) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
     const first = pointFromEvent(event);
+    const text = tool === 'text' ? window.prompt('متن موردنظر برای درج روی تخته:')?.trim() : undefined;
+    if (tool === 'text' && !text) return;
+    if (tool !== 'text') event.currentTarget.setPointerCapture(event.pointerId);
+
     const next: WhiteboardStroke = {
       id: crypto.randomUUID(),
       color: tool === 'eraser' ? '#030509' : color,
       width: tool === 'eraser' ? Math.max(16, width * 4) : width,
       tool,
+      ...(tool === 'text' ? { text: text!.slice(0, 240) } : {}),
       points: [first],
       username: user.username,
       createdAt: new Date().toISOString(),
     };
     draftRef.current = next;
     setDraft(next);
+    if (tool === 'text') requestAnimationFrame(() => { void finishStroke(); });
   }
 
   function moveStroke(event: PointerEvent<SVGSVGElement>) {
-    if (!draftRef.current) return;
+    if (!draftRef.current || draftRef.current.tool === 'text') return;
     event.preventDefault();
     const next = { ...draftRef.current, points: [...draftRef.current.points, pointFromEvent(event)].slice(-300) };
     draftRef.current = next;
@@ -1069,8 +1086,25 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
     }
   }
 
+  async function undoLastStroke() {
+    if (!canEdit || busy || strokes.length === 0) return;
+    const target = strokes[strokes.length - 1];
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/whiteboard/strokes/${encodeURIComponent(target.id)}`, { method: 'DELETE' });
+      setStrokes(current => current.filter(stroke => stroke.id !== target.id));
+      await publishRoomMessage(room, WHITEBOARD_TOPIC, { type: 'remove', id: target.id });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'برگرداندن آخرین حرکت انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function clearBoard() {
     if (!canEdit || busy) return;
+    if (!window.confirm('تمام محتوای تخته برای همهٔ افراد پاک شود؟')) return;
     setBusy(true);
     setError('');
     try {
@@ -1084,30 +1118,52 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
     }
   }
 
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === canvasWrapRef.current) await document.exitFullscreen();
+      else await canvasWrapRef.current?.requestFullscreen();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'تمام‌صفحه فعال نشد.');
+    }
+  }
+
   const drawStroke = (stroke: WhiteboardStroke) => {
+    const first = stroke.points[0];
+    if (stroke.tool === 'text') {
+      return <text key={stroke.id} x={first.x * 1000} y={first.y * 600} fill={stroke.color} fontSize={Math.max(14, stroke.width * 6)} fontWeight="600" direction="rtl" unicodeBidi="plaintext">{stroke.text}</text>;
+    }
     const points = stroke.points.map(p => `${p.x * 1000},${p.y * 600}`).join(' ');
     return <polyline key={stroke.id} points={points} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round"/>;
   };
 
   return <div className="tool-pane whiteboard-pane">
-    {canEdit && <div className="whiteboard-toolbar">
-      <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('pen')}><PenLine size={14}/> قلم</button>
-      <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('eraser')}><Square size={14}/> پاک‌کن</button>
-      <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={e => {setColor(e.target.value);setTool('pen');}}/></label>
-      <label className="width-control"><span>ضخامت</span><input type="range" min="1" max="12" value={width} onChange={e => setWidth(Number(e.target.value))}/></label>
-      <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>
-    </div>}
-    <div className="whiteboard-canvas-wrap">
-      {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
-      <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
-        onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
-        onPointerCancel={finishStroke} onContextMenu={e => e.preventDefault()}>
-        <rect x="0" y="0" width="1000" height="600" fill="#030509"/>
-        {strokes.map(drawStroke)}
-        {draft && drawStroke(draft)}
-      </svg>
+    <div className="whiteboard-board-layout">
+      {canEdit && <div className="whiteboard-toolbar whiteboard-tool-rail">
+        <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} title="قلم" onClick={() => setTool('pen')}><PenLine size={15}/></button>
+        <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} title="پاک‌کن" onClick={() => setTool('eraser')}><Square size={15}/></button>
+        <button className={tool === 'text' ? 'tool-chip selected' : 'tool-chip'} title="نوشتن متن" onClick={() => setTool('text')}><Type size={15}/></button>
+        <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={event => { setColor(event.target.value); setTool('pen'); }}/></label>
+        <label className="width-control width-control-vertical"><input aria-label="ضخامت قلم" type="range" min="1" max="12" value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
+        <button className="tool-chip" title="برگرداندن آخرین حرکت" onClick={() => void undoLastStroke()} disabled={busy || strokes.length === 0}><Undo2 size={15}/></button>
+        <button className="tool-chip" title="کوچک‌نمایی" onClick={() => setZoom(value => Math.max(0.65, Number((value - 0.15).toFixed(2))))}><ZoomOut size={15}/></button>
+        <span className="whiteboard-zoom-value">{Math.round(zoom * 100)}%</span>
+        <button className="tool-chip" title="بزرگ‌نمایی" onClick={() => setZoom(value => Math.min(2.5, Number((value + 0.15).toFixed(2))))}><ZoomIn size={15}/></button>
+        <button className="tool-chip" title={fullscreen ? 'خروج از تمام‌صفحه' : 'تمام‌صفحه'} onClick={() => void toggleFullscreen()}><Maximize size={15}/></button>
+        <button className="tool-chip danger-chip" title="پاک‌کردن همه" onClick={() => void clearBoard()} disabled={busy}><Trash2 size={15}/></button>
+      </div>}
+      <div className="whiteboard-canvas-wrap" ref={canvasWrapRef}>
+        {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
+        <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
+          style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+          onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
+          onPointerCancel={finishStroke} onContextMenu={event => event.preventDefault()}>
+          <rect x="0" y="0" width="1000" height="600" fill="#030509"/>
+          {strokes.map(drawStroke)}
+          {draft && drawStroke(draft)}
+        </svg>
+      </div>
     </div>
-    <div className="tool-footnote"><span>{strokes.length} حرکت ذخیره‌شده</span><span>{busy ? 'در حال ذخیره…' : canEdit ? 'تغییرات برای همه شرکت‌کننده‌ها ارسال می‌شود' : 'حالت مشاهده؛ ویرایش فقط برای مالک و مدیران'}</span></div>
+    <div className="tool-footnote"><span>{strokes.length} حرکت ذخیره‌شده</span><span>{busy ? 'در حال ذخیره…' : canEdit ? 'قلم، متن، پاک‌کن و بزرگ‌نمایی برای همه همگام می‌شود' : 'حالت مشاهده؛ ویرایش فقط برای مالک و مدیران'}</span></div>
     {error && <div className="error">{error}</div>}
   </div>;
 }

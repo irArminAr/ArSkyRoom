@@ -18,6 +18,7 @@ import {
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getRoomRole, getRoomPublishPolicy, isRoomModerator, isRoomOwner } from './permissions.js';
+import { sanitizeWhiteboardStroke } from './whiteboard.js';
 import { normalizeChatMessage } from './chat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,7 +37,6 @@ const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
 const MAX_PRESENTATIONS_PER_ROOM = 20;
 const MAX_TOTAL_PRESENTATION_BYTES = 350 * 1024 * 1024;
 const MAX_WHITEBOARD_STROKES = 500;
-const MAX_WHITEBOARD_POINTS = 300;
 
 export async function cleanupRoomAssets(roomId, recordings = []) {
   await rm(path.join(PRESENTATION_DIR, roomId), { recursive: true, force: true }).catch((error) => {
@@ -124,30 +124,6 @@ function safeRecording(recording) {
     fileSize: recording.fileSize || null,
     mimeType: 'video/mp4',
     error: recording.error || null,
-  };
-}
-
-function sanitizeStroke(input, username) {
-  if (!input || typeof input !== 'object' || !Array.isArray(input.points)) {
-    throw new Error('قلم معتبر نیست.');
-  }
-  const points = input.points.slice(0, MAX_WHITEBOARD_POINTS).map((point) => ({
-    x: Math.max(0, Math.min(1, Number(point?.x) || 0)),
-    y: Math.max(0, Math.min(1, Number(point?.y) || 0)),
-  }));
-  if (!points.length) throw new Error('قلم نقطه‌ای برای نمایش ندارد.');
-  if (points.length === 1) points.push({ ...points[0] });
-  const rawColor = String(input.color || '#4338ca');
-  const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#4338ca';
-  const width = Math.max(1, Math.min(24, Number(input.width) || 3));
-  return {
-    id: randomUUID(),
-    color,
-    width,
-    tool: input.tool === 'eraser' ? 'eraser' : 'pen',
-    points,
-    username: String(username || 'کاربر').slice(0, 24),
-    createdAt: new Date().toISOString(),
   };
 }
 
@@ -700,7 +676,7 @@ export function registerMeetingFeatureRoutes(app, {
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه اجازه ویرایش تخته را دارد.' });
     try {
-      const stroke = sanitizeStroke(req.body?.stroke, req.user.username);
+      const stroke = sanitizeWhiteboardStroke(req.body?.stroke, req.user.username);
       room.whiteboardStrokes ||= [];
       room.whiteboardStrokes.push(stroke);
       if (room.whiteboardStrokes.length > MAX_WHITEBOARD_STROKES) {
@@ -711,6 +687,20 @@ export function registerMeetingFeatureRoutes(app, {
     } catch (error) {
       res.status(400).json({ error: error.message || 'قلم قابل ذخیره نیست.' });
     }
+  }));
+
+
+  app.delete('/api/rooms/:code/whiteboard/strokes/:strokeId', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند قلم را برگرداند.' });
+    room.whiteboardStrokes ||= [];
+    const index = room.whiteboardStrokes.findIndex((stroke) => stroke.id === req.params.strokeId);
+    if (index < 0) return res.status(404).json({ error: 'حرکت موردنظر دیگر روی تخته وجود ندارد.' });
+    const [removed] = room.whiteboardStrokes.splice(index, 1);
+    room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
+    await persistStore();
+    res.json({ removedId: removed.id, revision: room.whiteboardRevision });
   }));
 
   app.delete('/api/rooms/:code/whiteboard', auth(), asyncRoute(async (req, res) => {

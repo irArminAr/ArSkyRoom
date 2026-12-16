@@ -64,3 +64,21 @@ undefined
   .ars-account-details>div{flex-direction:column;gap:5px}
   .ars-account-details b{max-width:100%;text-align:right}
 }
+
+
+/* Whiteboard tools: vertical rail, text annotations, undo and fullscreen */
+.whiteboard-board-layout{flex:1;min-height:0;display:grid;grid-template-columns:48px minmax(0,1fr);gap:8px;overflow:hidden}
+.whiteboard-tool-rail{display:flex;flex-direction:column;align-items:center;gap:6px;padding:7px 4px;border:1px solid var(--line);border-radius:9px;background:#121b2c;overflow:auto}
+.whiteboard-tool-rail .tool-chip{width:34px;height:34px;min-height:34px;display:grid;place-items:center;padding:0}
+.whiteboard-tool-rail .color-control{width:34px;height:34px;flex:none}
+.whiteboard-tool-rail .width-control-vertical{height:74px;display:grid;place-items:center}
+.whiteboard-tool-rail .width-control-vertical input{width:64px;transform:rotate(-90deg)}
+.whiteboard-zoom-value{color:#aab5ca;font-size:8px;white-space:nowrap}
+.whiteboard-canvas-wrap:fullscreen{border:0;border-radius:0;background:#030509}
+.whiteboard-canvas-wrap:fullscreen .whiteboard-canvas{width:100vw;height:100vh}
+@media(max-width:680px){
+  .whiteboard-board-layout{grid-template-columns:42px minmax(0,1fr);gap:5px}
+  .whiteboard-tool-rail{padding:5px 3px;gap:4px}
+  .whiteboard-tool-rail .tool-chip,.whiteboard-tool-rail .color-control{width:31px;height:31px;min-height:31px}
+  .whiteboard-tool-rail .width-control-vertical{height:62px}
+}
