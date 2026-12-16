@@ -111,7 +111,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
     const url = base.replace(/\/$/, '') + '/' + encodeURIComponent(room.address || room.code);
     await navigator.clipboard.writeText(url); setCopied(room.id); window.setTimeout(() => setCopied(''), 1800);
   }
-  return <main className="app-shell"><aside className="side"><Brand/><div className="side-label">منوی اصلی</div><Link className="side-link active" to="/dashboard"><Activity size={17}/> پیشخوان</Link>{user.role === 'admin' && <Link className="side-link" to="/admin"><ShieldCheck size={17}/> مدیریت</Link>}<div className="side-bottom"><div className="user-chip"><span>{user.username.slice(0,1).toUpperCase()}</span><div><b>{user.username}</b><small>{user.role === 'admin' ? 'مدیر' : 'عضو'}</small></div></div><button className="side-link" onClick={() => {onSignOut();nav('/login');}}><LogOut size={17}/> خروج از حساب</button></div></aside>
+  return <main className="app-shell"><aside className="side"><Brand/><div className="side-label">منوی اصلی</div><Link className="side-link active" to="/dashboard"><Activity size={17}/> پیشخوان</Link>{user.role === 'admin' && <Link className="side-link" to="/admin"><ShieldCheck size={17}/> مدیریت</Link>}<div className="side-bottom"><div className="user-chip"><span>{user.username.slice(0,1).toUpperCase()}</span><div><b>{user.username}</b><small>{user.role === 'admin' ? 'مدیر سامانه' : 'پیش‌فرض'}</small></div></div><button className="side-link" onClick={() => {onSignOut();nav('/login');}}><LogOut size={17}/> خروج از حساب</button></div></aside>
     <section className="workspace"><header className="topbar"><div><span className="eyebrow">فضای کاری تو</span><h1>سلام، {user.username} 👋</h1></div><button className="btn btn-primary" onClick={() => setShowCreate(true)} disabled={owned.length >= 4}><Plus size={17}/> ساخت جلسه جدید</button></header>
       <div className="content"><section className="welcome-card"><div><span>Ar SkyRoom</span><h2>اینجا گفتگوها شروع می‌شوند.</h2><p>جلسه آنلاین خودت را بساز و لینک اختصاصی را با دیگران به اشتراک بگذار.</p></div><div className="welcome-symbol"><Video size={54}/></div></section>
       <div className="stat-row"><div className="stat"><span><Radio/></span><small>جلسه‌های ساخته‌شده</small><b>{owned.length} <i>/ ۴</i></b></div><div className="stat"><span><Users/></span><small>ظرفیت هر جلسه</small><b>تا ۱۰۰ نفر</b></div><div className="stat"><span><Activity/></span><small>حذف خودکار جلسه</small><b>پس از ۳ روز عدم استفاده</b></div></div>
@@ -124,7 +124,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
 
 function Meeting({ user }: { user: User }) {
   const { code = '' } = useParams();
-  const [details, setDetails] = useState<{ token: string; serverUrl: string; room: Room } | null>(null);
+  const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room } | null>(null);
   const [error, setError] = useState('');
   const nav = useNavigate();
   useEffect(() => {
@@ -132,7 +132,7 @@ function Meeting({ user }: { user: User }) {
     (async () => {
       try {
         const { room } = await api<{ room: Room }>(`/api/rooms/${encodeURIComponent(code)}`);
-        const result = await api<{ token: string; serverUrl: string; room: Room }>(`/api/rooms/${encodeURIComponent(code)}/token`, { method: 'POST', body: JSON.stringify({ inviteCode: code }) });
+        const result = await api<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room }>(`/api/rooms/${encodeURIComponent(code)}/token`, { method: 'POST', body: JSON.stringify({ inviteCode: code }) });
         if (alive) setDetails({ ...result, room });
       } catch (e) { if (alive) setError(e instanceof Error ? e.message : 'ورود به جلسه ممکن نشد.'); }
     })();
@@ -140,14 +140,14 @@ function Meeting({ user }: { user: User }) {
   }, [code]);
   if (error) return <div className="meeting-state"><h2>ورود به جلسه ممکن نشد</h2><p>{error}</p><button className="btn btn-primary" onClick={() => nav('/dashboard')}>بازگشت به پیشخوان</button></div>;
   if (!details) return <div className="meeting-state">در حال اتصال به جلسه…</div>;
-  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect video audio onDisconnected={() => nav('/dashboard')}><Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}><MeetingWorkspace user={user} room={details.room}><VideoConference /></MeetingWorkspace></Suspense></LiveKitRoom></div></main>;
+  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username} · نقش: {details.role === 'owner' ? 'مالک' : details.role === 'admin' ? 'مدیر جلسه' : 'پیش‌فرض'}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect onDisconnected={() => nav('/dashboard')}><Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}><MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}><VideoConference /></MeetingWorkspace></Suspense></LiveKitRoom></div></main>;
 }
 
 function Admin() {
   const [data, setData] = useState<{ users: User[]; rooms: Room[]; stats: { users: number; rooms: number; admins: number } } | null>(null);
   const [error, setError] = useState('');
   useEffect(() => { api<typeof data>('/api/admin/overview').then(setData).catch(e => setError(e.message)); }, []);
-  return <main className="admin-page"><header><Brand/><Link className="btn btn-ghost" to="/dashboard">بازگشت به پیشخوان</Link></header><section><span className="eyebrow">مدیریت سامانه</span><h1>پنل مدیریت Ar SkyRoom</h1>{error && <div className="error">{error}</div>}{data ? <><div className="stat-row"><div className="stat"><small>کاربران</small><b>{data.stats.users}</b></div><div className="stat"><small>جلسه‌ها</small><b>{data.stats.rooms}</b></div><div className="stat"><small>مدیران</small><b>{data.stats.admins}</b></div></div><h2>کاربران</h2><div className="table-wrap"><table><thead><tr><th>نام کاربری</th><th>نقش</th><th>شناسه</th></tr></thead><tbody>{data.users.map(u=><tr key={u.id}><td>{u.username}</td><td>{u.role === 'admin' ? 'مدیر' : 'عضو'}</td><td>{u.id.slice(0,8)}</td></tr>)}</tbody></table></div><h2>جلسه‌ها</h2><div className="table-wrap"><table><thead><tr><th>عنوان</th><th>نشانی</th><th>سازنده</th><th>آخرین استفاده</th></tr></thead><tbody>{data.rooms.map((r:any)=><tr key={r.id}><td>{r.title}</td><td dir="ltr">/{r.address || r.code}</td><td>{r.ownerName}</td><td>{new Date(r.lastActivityAt || r.createdAt).toLocaleString('fa-IR')}</td></tr>)}</tbody></table></div></> : !error && <div className="empty">در حال دریافت اطلاعات…</div>}</section></main>;
+  return <main className="admin-page"><header><Brand/><Link className="btn btn-ghost" to="/dashboard">بازگشت به پیشخوان</Link></header><section><span className="eyebrow">مدیریت سامانه</span><h1>پنل مدیریت Ar SkyRoom</h1>{error && <div className="error">{error}</div>}{data ? <><div className="stat-row"><div className="stat"><small>کاربران</small><b>{data.stats.users}</b></div><div className="stat"><small>جلسه‌ها</small><b>{data.stats.rooms}</b></div><div className="stat"><small>مدیران</small><b>{data.stats.admins}</b></div></div><h2>کاربران</h2><div className="table-wrap"><table><thead><tr><th>نام کاربری</th><th>نقش</th><th>شناسه</th></tr></thead><tbody>{data.users.map(u=><tr key={u.id}><td>{u.username}</td><td>{u.role === 'admin' ? 'مدیر سامانه' : 'پیش‌فرض'}</td><td>{u.id.slice(0,8)}</td></tr>)}</tbody></table></div><h2>جلسه‌ها</h2><div className="table-wrap"><table><thead><tr><th>عنوان</th><th>نشانی</th><th>سازنده</th><th>آخرین استفاده</th></tr></thead><tbody>{data.rooms.map((r:any)=><tr key={r.id}><td>{r.title}</td><td dir="ltr">/{r.address || r.code}</td><td>{r.ownerName}</td><td>{new Date(r.lastActivityAt || r.createdAt).toLocaleString('fa-IR')}</td></tr>)}</tbody></table></div></> : !error && <div className="empty">در حال دریافت اطلاعات…</div>}</section></main>;
 }
 
 export default App;
