@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import multer from 'multer';
@@ -24,6 +24,30 @@ const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
 const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
 const MAX_WHITEBOARD_STROKES = 500;
 const MAX_WHITEBOARD_POINTS = 300;
+
+export async function cleanupRoomAssets(roomId, recordings = []) {
+  await rm(path.join(PRESENTATION_DIR, roomId), { recursive: true, force: true }).catch((error) => {
+    console.warn(`Could not remove presentation files for room ${roomId}:`, error.message);
+  });
+
+  if (!recordings.length) return;
+  let config;
+  try {
+    config = getS3Config();
+  } catch {
+    // Local development may not have cloud recording configured.
+    return;
+  }
+  const s3 = createS3Client(config);
+  for (const recording of recordings) {
+    if (!recording.storageKey) continue;
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: recording.storageKey }));
+    } catch (error) {
+      console.warn(`Could not remove cloud recording ${recording.id}:`, error.message);
+    }
+  }
+}
 
 function normalizeAddress(value) {
   return String(value || '').normalize('NFC').trim().toLocaleLowerCase('fa-IR');
@@ -454,7 +478,7 @@ export function registerMeetingFeatureRoutes(app, {
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند ضبط را آغاز کند.' });
     const existing = store.recordings.find((entry) =>
-      entry.roomId === room.id && ['starting', 'recording'].includes(entry.status)
+      entry.roomId === room.id && ['starting', 'recording', 'stopping'].includes(entry.status)
     );
     if (existing) return res.status(409).json({ error: 'در حال حاضر ضبط این جلسه فعال است.', recording: safeRecording(existing) });
 
