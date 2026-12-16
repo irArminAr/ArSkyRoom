@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent } from 'react';
 import { GridLayout, ParticipantTile, RoomAudioRenderer, useLocalParticipant, useParticipants, useRoomContext, useTracks } from '@livekit/components-react';
-import { RoomEvent, Track } from 'livekit-client';
+import { Room as LiveKitRoomClass, RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
   CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Image, Link2, Loader2, Mic, MonitorUp, Music2, PenLine,
-  Presentation, Radio, Square, Trash2, Upload, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
+  Presentation, Radio, Settings, Square, Trash2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
 
@@ -403,6 +403,166 @@ function formatFileSize(bytes: number) {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
+type MeetingDeviceKind = 'audioinput' | 'videoinput' | 'audiooutput';
+
+function MeetingSettingsDialog({ onClose }: { onClose: () => void }) {
+  const room = useRoomContext();
+  const [tab, setTab] = useState<'general' | 'audio-video'>('audio-video');
+  const [devices, setDevices] = useState<Record<MeetingDeviceKind, MediaDeviceInfo[]>>({
+    audioinput: [],
+    videoinput: [],
+    audiooutput: [],
+  });
+  const [active, setActive] = useState<Record<MeetingDeviceKind, string>>({
+    audioinput: '',
+    videoinput: '',
+    audiooutput: '',
+  });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const refreshDevices = useCallback(async (requestPermission = false) => {
+    setLoading(true);
+    setError('');
+    try {
+      const [audioinput, videoinput, audiooutput] = await Promise.all([
+        LiveKitRoomClass.getLocalDevices('audioinput', requestPermission),
+        LiveKitRoomClass.getLocalDevices('videoinput', requestPermission),
+        LiveKitRoomClass.getLocalDevices('audiooutput', false),
+      ]);
+      setDevices({ audioinput, videoinput, audiooutput });
+      setActive({
+        audioinput: room.getActiveDevice('audioinput') || 'default',
+        videoinput: room.getActiveDevice('videoinput') || 'default',
+        audiooutput: room.getActiveDevice('audiooutput') || 'default',
+      });
+      setMessage('فهرست دستگاه‌ها به‌روز شد.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'دریافت دستگاه‌های رسانه انجام نشد.');
+    } finally {
+      setLoading(false);
+    }
+  }, [room]);
+
+  useEffect(() => {
+    void refreshDevices(false);
+    const onDeviceChange = () => { void refreshDevices(false); };
+    if (navigator.mediaDevices?.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
+      return () => navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
+    }
+    return undefined;
+  }, [refreshDevices]);
+
+  async function changeDevice(kind: MeetingDeviceKind, deviceId: string) {
+    setError('');
+    setMessage('');
+    try {
+      await room.switchActiveDevice(kind, deviceId);
+      setActive(current => ({ ...current, [kind]: deviceId }));
+      setMessage(kind === 'audioinput' ? 'میکروفون فعال تغییر کرد.'
+        : kind === 'videoinput' ? 'دوربین فعال تغییر کرد.'
+        : 'بلندگوی فعال تغییر کرد.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'تغییر دستگاه انجام نشد.');
+      setActive(current => ({
+        ...current,
+        [kind]: room.getActiveDevice(kind) || 'default',
+      }));
+    }
+  }
+
+  const deviceOptions = (kind: MeetingDeviceKind, emptyLabel: string) => {
+    const available = devices[kind];
+    return <>
+      <option value="default">دستگاه پیش‌فرض</option>
+      {available.filter(device => device.deviceId && device.deviceId !== 'default').map((device, index) =>
+        <option value={device.deviceId} key={device.deviceId}>
+          {device.label || `${emptyLabel} ${index + 1}`}
+        </option>
+      )}
+    </>;
+  };
+
+  return <div className="ars-modal-backdrop" role="presentation" onMouseDown={event => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section className="ars-modal meeting-settings-modal" role="dialog" aria-modal="true" aria-labelledby="meeting-settings-title">
+      <header className="ars-modal-header">
+        <div><small>AR SKYROOM</small><h2 id="meeting-settings-title">تنظیمات جلسه</h2></div>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="بستن"><X size={17}/></button>
+      </header>
+      <div className="ars-modal-tabs">
+        <button className={tab === 'general' ? 'selected' : ''} onClick={() => setTab('general')}><Settings size={14}/> عمومی</button>
+        <button className={tab === 'audio-video' ? 'selected' : ''} onClick={() => setTab('audio-video')}><Video size={14}/> صدا و تصویر</button>
+      </div>
+      {tab === 'general' ? <div className="ars-modal-content">
+        <div className="ars-setting-row"><span>وضعیت اتصال</span><b className={room.state === 'connected' ? 'device-status connected' : 'device-status'}>{room.state === 'connected' ? 'متصل به جلسه' : 'در حال اتصال / قطع'}</b></div>
+        <div className="ars-setting-row"><span>نام اتاق رسانه</span><b dir="ltr">{room.name || '—'}</b></div>
+        <div className="ars-setting-row"><span>محدودهٔ زمانی</span><b>{Intl.DateTimeFormat().resolvedOptions().timeZone || '—'}</b></div>
+        <p className="tool-footnote">برای تغییر دوربین، میکروفون یا بلندگو به زبانهٔ «صدا و تصویر» بروید.</p>
+      </div> : <div className="ars-modal-content">
+        <div className="ars-device-section">
+          <div className="ars-device-label"><Mic size={16}/><div><b>میکروفون</b><small>دستگاه ورودی صدا</small></div></div>
+          <select value={active.audioinput || 'default'} onChange={event => void changeDevice('audioinput', event.target.value)}>
+            {deviceOptions('audioinput', 'میکروفون')}
+          </select>
+        </div>
+        <div className="ars-device-section">
+          <div className="ars-device-label"><Video size={16}/><div><b>دوربین</b><small>دستگاه ورودی تصویر</small></div></div>
+          <select value={active.videoinput || 'default'} onChange={event => void changeDevice('videoinput', event.target.value)}>
+            {deviceOptions('videoinput', 'دوربین')}
+          </select>
+        </div>
+        <div className="ars-device-section">
+          <div className="ars-device-label"><Headphones size={16}/><div><b>بلندگو</b><small>دستگاه خروجی صدا (در مرورگرهای پشتیبانی‌شده)</small></div></div>
+          <select value={active.audiooutput || 'default'} onChange={event => void changeDevice('audiooutput', event.target.value)}>
+            {deviceOptions('audiooutput', 'بلندگو')}
+          </select>
+        </div>
+        <button type="button" className="btn btn-ghost ars-refresh-devices" onClick={() => void refreshDevices(true)} disabled={loading}>
+          {loading ? <Loader2 className="spin" size={14}/> : <Activity size={14}/>}
+          {loading ? 'در حال شناسایی…' : 'شناسایی دوباره دستگاه‌ها'}
+        </button>
+        <p className="tool-footnote">برای نمایش نام دستگاه‌ها ممکن است مرورگر اجازهٔ دسترسی به میکروفون یا دوربین بخواهد. انتخاب دستگاه فقط روی همین مرورگر اعمال می‌شود.</p>
+      </div>}
+      {message && <div className="ars-modal-message success-message"><Check size={13}/>{message}</div>}
+      {error && <div className="ars-modal-message error">{error}</div>}
+      <footer className="ars-modal-footer"><button className="btn btn-primary" onClick={onClose}>بستن تنظیمات</button></footer>
+    </section>
+  </div>;
+}
+
+function MeetingAccountDialog({ user, role, roomTitle, onClose }: {
+  user: User;
+  role: 'owner' | 'admin' | 'default';
+  roomTitle: string;
+  onClose: () => void;
+}) {
+  const roleLabel = role === 'owner' ? 'مالک جلسه' : role === 'admin' ? 'مدیر جلسه' : 'شرکت‌کننده';
+  return <div className="ars-modal-backdrop" role="presentation" onMouseDown={event => {
+    if (event.target === event.currentTarget) onClose();
+  }}>
+    <section className="ars-modal account-details-modal" role="dialog" aria-modal="true" aria-labelledby="account-details-title">
+      <header className="ars-modal-header">
+        <div><small>حساب کاربری</small><h2 id="account-details-title">اطلاعات حساب</h2></div>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="بستن"><X size={17}/></button>
+      </header>
+      <div className="ars-account-avatar">{user.username.slice(0, 1).toUpperCase()}</div>
+      <div className="ars-account-name"><b>{user.username}</b><span>{roleLabel}</span></div>
+      <div className="ars-account-details">
+        <div><span>نام کاربری</span><b>{user.username}</b></div>
+        <div><span>شناسه حساب</span><b dir="ltr">{user.id}</b></div>
+        <div><span>نقش در این جلسه</span><b>{roleLabel}</b></div>
+        <div><span>نام جلسه</span><b>{roomTitle}</b></div>
+        <div><span>عضویت از</span><b>{new Date(user.createdAt).toLocaleDateString('fa-IR')}</b></div>
+      </div>
+      <footer className="ars-modal-footer"><button className="btn btn-primary" onClick={onClose}>متوجه شدم</button></footer>
+    </section>
+  </div>;
+}
+
 export function MeetingWorkspace({
   user,
   room: meetingRoom,
@@ -424,6 +584,8 @@ export function MeetingWorkspace({
   const [permissionError, setPermissionError] = useState('');
   const [closing, setClosing] = useState(false);
   const [bannedUsers, setBannedUsers] = useState<BannedUser[]>([]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   useEffect(() => {
     setLocalRole(role);
   }, [role]);
@@ -648,6 +810,8 @@ export function MeetingWorkspace({
       </>}
       <span className="meeting-tools-spacer"/>
       <span className="meeting-role-label">{isOwner ? 'مالک جلسه' : isModerator ? 'مدیر جلسه' : 'شرکت‌کننده'}</span>
+      <button className="meeting-tool-btn" title="اطلاعات حساب" onClick={() => setAccountOpen(true)}><UserRound size={17}/></button>
+      <button className="meeting-tool-btn" title="تنظیمات صدا و تصویر" onClick={() => setSettingsOpen(true)}><Settings size={17}/></button>
       <button className="meeting-tool-btn" title="شرکت‌کنندگان" onClick={() => document.getElementById('arskyroom-participants-pane')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}><Users size={17}/></button>
       <button className="meeting-tool-btn" title="گفتگو" onClick={() => document.getElementById('arskyroom-chat-pane')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}><BookOpen size={17}/></button>
       {isOwner && <button className="meeting-tool-btn meeting-close-room" onClick={closeRoom} disabled={closing} title="بستن جلسه"><Crown size={15}/><span>{closing ? 'در حال بستن…' : 'بستن جلسه'}</span></button>}
@@ -701,6 +865,8 @@ export function MeetingWorkspace({
         </section>
       </aside>
     </div>
+    {settingsOpen && <MeetingSettingsDialog onClose={() => setSettingsOpen(false)}/>}
+    {accountOpen && <MeetingAccountDialog user={user} role={localRole} roomTitle={meetingRoom.title} onClose={() => setAccountOpen(false)}/>}
   </div>;
 }
 

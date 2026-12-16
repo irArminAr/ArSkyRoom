@@ -20,3 +20,47 @@ undefined
   .skyroom-file-tabs button{justify-content:center;padding:8px 4px;font-size:8px}
   .skyroom-file-preview{inset:2vh 2vw}
 }
+
+
+/* Settings and account dialogs */
+.ars-modal-backdrop{position:fixed;z-index:90;inset:0;display:grid;place-items:center;padding:18px;background:#02050bc9;backdrop-filter:blur(8px)}
+.ars-modal{width:min(100%,520px);max-height:min(88vh,760px);display:flex;flex-direction:column;overflow:auto;border:1px solid #495572;border-radius:16px;background:linear-gradient(145deg,#172238,#101725);box-shadow:0 28px 90px #000b}
+.ars-modal-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:17px 19px;border-bottom:1px solid var(--line);background:#19243a}
+.ars-modal-header small{color:#a99dff;font-size:8px;letter-spacing:1px}
+.ars-modal-header h2{margin:5px 0 0;font-size:15px;color:#eff2fa}
+.ars-modal-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:9px 14px;border-bottom:1px solid var(--line)}
+.ars-modal-tabs button{display:flex;align-items:center;justify-content:center;gap:7px;padding:10px;border:1px solid transparent;border-radius:8px;background:transparent;color:#9daac0;font-size:10px}
+.ars-modal-tabs button.selected{border-color:#9788ff55;background:#9284ff1b;color:#e9e6ff}
+.ars-modal-content{display:flex;flex-direction:column;gap:13px;padding:17px}
+.ars-device-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#ffffff05}
+.ars-device-label{display:flex;align-items:center;gap:10px;color:#b9aeff}
+.ars-device-label>div{display:flex;flex-direction:column;gap:3px}
+.ars-device-label b{color:#e5e9f4;font-size:10px}
+.ars-device-label small{color:#8e9bb3;font-size:8px}
+.ars-device-section select{width:100%;padding:10px 11px;border:1px solid #34415a;border-radius:8px;background:#0b1423;color:#e7ebf5;font-size:10px}
+.ars-refresh-devices{align-self:flex-start}
+.ars-modal-message{margin:0 15px 8px;display:flex;align-items:center;gap:7px;font-size:9px}
+.ars-modal-footer{display:flex;justify-content:flex-end;padding:12px 17px;border-top:1px solid var(--line)}
+.ars-setting-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px;border:1px solid var(--line);border-radius:9px;background:#ffffff05;font-size:9px}
+.ars-setting-row span{color:#8d9ab2}
+.ars-setting-row b{color:#e7ebf5;font-weight:600;overflow-wrap:anywhere}
+.device-status{color:#e8c27e!important}
+.device-status.connected{color:#70dcb8!important}
+.account-details-modal{width:min(100%,440px)}
+.ars-account-avatar{width:70px;height:70px;display:grid;place-items:center;align-self:center;margin:20px auto 8px;border:1px solid #a798ff66;border-radius:23px;background:linear-gradient(145deg,#6558b8,#302b5c);color:white;font-size:27px;font-weight:800}
+.ars-account-name{display:flex;flex-direction:column;align-items:center;gap:5px}
+.ars-account-name b{font-size:15px;color:#f1f3fa}
+.ars-account-name span{font-size:9px;color:#a89cff}
+.ars-account-details{display:flex;flex-direction:column;gap:7px;padding:17px}
+.ars-account-details>div{display:flex;justify-content:space-between;gap:12px;padding:9px 11px;border-radius:8px;background:#ffffff06}
+.ars-account-details span{flex:none;color:#8996af;font-size:9px}
+.ars-account-details b{max-width:70%;color:#e5e9f4;font-size:9px;text-align:left;overflow-wrap:anywhere}
+@media(max-width:680px){
+  .ars-modal-backdrop{padding:9px}
+  .ars-modal{max-height:92vh;border-radius:12px}
+  .ars-modal-header{padding:13px}
+  .ars-modal-content{padding:12px}
+  .ars-account-details{padding:12px}
+  .ars-account-details>div{flex-direction:column;gap:5px}
+  .ars-account-details b{max-width:100%;text-align:right}
+}
