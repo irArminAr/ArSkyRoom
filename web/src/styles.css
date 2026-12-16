@@ -106,3 +106,39 @@
 
 .meeting-tools-loading{height:100%;min-height:180px;display:grid;place-items:center;color:#a89cff;font-size:11px}
 .attendance-actions{display:flex;align-items:center;gap:8px}
+
+/* Room roles, consent prompts and participant permissions */
+.meeting-close-room{color:#ffb6c1!important;border-color:#e96e8438!important;background:#e96e8410!important}
+.participants-pane{gap:14px}
+.permission-incoming{display:flex;flex-direction:column;gap:9px;padding:12px;border:1px solid #d5a34c50;border-radius:11px;background:#d5a34c0c}
+.permission-incoming>.tool-section-title{color:#f0d398}
+.permission-request-card{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid #ffffff17;border-radius:9px;background:#101725}
+.permission-request-card>div:first-child{display:flex;flex-direction:column;gap:5px;min-width:0}
+.permission-request-card b{font-size:10px;color:#f2f4fb}
+.permission-request-card small{font-size:9px;color:#a6b0c5}
+.permission-request-card .permission-expiry{display:flex;align-items:center;gap:5px;color:#e3ba70}
+.permission-request-actions{display:flex;gap:5px;flex:none}
+.room-participant-list{display:flex;flex-direction:column;gap:8px}
+.room-participant{display:flex;flex-direction:column;gap:9px;padding:11px;border:1px solid var(--line);border-radius:10px;background:#ffffff05}
+.room-participant-main{display:flex;align-items:center;gap:9px}
+.room-participant-avatar{width:32px;height:32px;display:grid;place-items:center;flex:none;border-radius:9px;background:#9586ff1b;color:#bdb2ff;font-size:11px;font-weight:700}
+.room-participant-main>div{display:flex;flex-direction:column;gap:4px;min-width:0}
+.room-participant-main b{font-size:10px;color:#e5e9f4;overflow:hidden;text-overflow:ellipsis}
+.room-participant-main small{font-size:8px;color:#93a0b7}
+.participant-actions{display:flex;flex-wrap:wrap;gap:5px;padding-right:41px}
+.participant-actions .tool-chip{font-size:8px;padding:6px 8px}
+.participant-actions .role-chip{color:#c4b8ff;border-color:#9788ff46;background:#9181ff13}
+.permission-outgoing{display:flex;flex-direction:column;gap:7px;padding-top:12px;border-top:1px solid var(--line)}
+.permission-outgoing-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:#ffffff05;color:#bdc6d7;font-size:9px}
+.permission-outgoing-row small{font-size:8px;white-space:nowrap}
+.permission-outgoing-row .pending{color:#e8c27e}
+.permission-outgoing-row .accepted{color:#72dfb7}
+.permission-outgoing-row .declined,.permission-outgoing-row .expired{color:#ff9eae}
+.whiteboard-canvas.read-only{cursor:default}
+@media(max-width:680px){
+  .meeting-close-room{font-size:0!important;gap:0!important;padding:7px 9px!important}
+  .permission-request-card{align-items:flex-start;flex-direction:column}
+  .permission-request-actions{width:100%}
+  .permission-request-actions button{flex:1}
+  .participant-actions{padding-right:0}
+}
