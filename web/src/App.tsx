@@ -124,7 +124,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
 
 function Meeting({ user }: { user: User }) {
   const { code = '' } = useParams();
-  const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room; iceServers: RTCIceServer[]; relayConfigured: boolean } | null>(null);
+  const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room; iceServers: RTCIceServer[]; relayConfigured: boolean; relayError: string } | null>(null);
   const [error, setError] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
@@ -146,11 +146,24 @@ function Meeting({ user }: { user: User }) {
       `/api/rooms/${encodeURIComponent(code)}/token`,
       { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
     );
-    const relay = await api<{ configured: boolean; iceServers: RTCIceServer[] }>(
-      `/api/rooms/${encodeURIComponent(code)}/ice-servers`,
-      { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
-    );
-    return { ...result, room, iceServers: relay.iceServers || [], relayConfigured: relay.configured === true };
+    let relay: { configured: boolean; iceServers: RTCIceServer[] } = { configured: false, iceServers: [] };
+    let relayError = '';
+    try {
+      relay = await api<{ configured: boolean; iceServers: RTCIceServer[] }>(
+        `/api/rooms/${encodeURIComponent(code)}/ice-servers`,
+        { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
+      );
+    } catch (cause) {
+      // TURN is a media fallback. A temporary TURN API failure must not block room signalling.
+      relayError = cause instanceof Error ? cause.message : 'دریافت اطلاعات مسیر جایگزین انجام نشد.';
+    }
+    return {
+      ...result,
+      room,
+      iceServers: relay.iceServers || [],
+      relayConfigured: relay.configured === true,
+      relayError,
+    };
   }
 
   useEffect(() => {
@@ -189,17 +202,33 @@ function Meeting({ user }: { user: User }) {
     }
   }
 
-  function handleConnectionFailure(message: string, relayConfigured: boolean) {
-    setConnectionState('disconnected');
-    setConnectionError(message);
+  function handleConnectionFailure(message: string, relayConfigured: boolean, relayError = '') {
+    if (expectedDisconnect.current) return;
     if (relayConfigured && !relayFallbackTried.current) {
       relayFallbackTried.current = true;
       setForceRelayOnly(true);
       setConnectionState('connecting');
-      setConnectionError('اتصال مستقیم موفق نشد؛ در حال امتحان مسیر جایگزین TURN/TLS…');
+      setConnectionError('مسیر مستقیم شبکه پاسخ نداد؛ در حال امتحان مسیر رلهٔ TURN/TLS…');
       void retryConnection(true);
+      return;
     }
+    setConnectionState('disconnected');
+    setConnectionError(relayConfigured
+      ? `${message} مسیر TURN/TLS هم پاسخ نداد؛ شبکه یا سرویس رله را بررسی کنید.`
+      : `${message} مسیر رسانهٔ TURN/TLS روی سرور تنظیم نشده است. ${relayError || 'در شبکه‌هایی که پورت رسانه را می‌بندند، بدون TURN اتصال برقرار نمی‌شود.'}`);
   }
+
+  useEffect(() => {
+    if (!details || connectionState !== 'connecting') return;
+    const timeout = window.setTimeout(() => {
+      handleConnectionFailure(
+        'اتصال رسانه در ۱۵ ثانیه برقرار نشد.',
+        details.relayConfigured,
+        details.relayError,
+      );
+    }, 15000);
+    return () => window.clearTimeout(timeout);
+  }, [details, connectionState, connectionAttempt]);
 
   if (error) return <div className="meeting-state"><h2>ورود به جلسه ممکن نشد</h2><p>{error}</p><button className="btn btn-primary" onClick={() => nav('/dashboard')}>بازگشت به پیشخوان</button></div>;
   if (!details) return <div className="meeting-state">در حال آماده‌سازی اتصال جلسه…</div>;
@@ -218,19 +247,23 @@ function Meeting({ user }: { user: User }) {
         connectOptions={details.iceServers.length > 0 ? {
           rtcConfig: {
             iceServers: details.iceServers,
-            ...(forceRelayOnly ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
+            // Railway's SFU is configured for TCP media; prefer the relay path whenever TURN exists.
+            ...(details.relayConfigured || forceRelayOnly ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
           },
         } : undefined}
         onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
         onError={(cause) => {
           if (!expectedDisconnect.current) {
-            handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.', details.relayConfigured);
+            handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.', details.relayConfigured, details.relayError);
           }
         }}
         onDisconnected={(reason) => {
           if (expectedDisconnect.current) return;
-          setConnectionState('disconnected');
-          setConnectionError(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد. برای ورود دوباره تلاش کنید.');
+          handleConnectionFailure(
+            reason ? `اتصال رسانه قطع شد: ${String(reason)}` : 'اتصال رسانه قطع شد.',
+            details.relayConfigured,
+            details.relayError,
+          );
         }}
       >
         <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
@@ -239,7 +272,7 @@ function Meeting({ user }: { user: User }) {
       </LiveKitRoom>
     </div>
     {connectionState !== 'connected' && <div className="meeting-connection-banner">
-      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{forceRelayOnly ? ' · حالت سازگاری شبکه (TURN/TLS) فعال است.' : !details.relayConfigured ? ' · مسیر جایگزین TURN هنوز پیکربندی نشده است.' : ''}</span></div>
+      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{forceRelayOnly || details.relayConfigured ? ' · مسیر رلهٔ TURN/TLS انتخاب شده است.' : !details.relayConfigured ? ' · TURN/TLS تنظیم نیست؛ در برخی شبکه‌ها تماس تصویری وصل نخواهد شد.' : ''}</span></div>
       {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={() => retryConnection()} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
     </div>}
   </main>;
