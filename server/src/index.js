@@ -239,7 +239,7 @@ app.get('/api/rooms/:code', auth(), (req, res) => {
   const requestedAddress = normalizeRoomAddress(req.params.code);
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
-  if (room.visibility === 'private' && room.ownerId !== req.user.id) return res.status(403).json({ error: 'این اتاق خصوصی است. لینک دعوت لازم است.' });
+  // Private rooms are unlisted: anyone who knows the exact meeting URL can open the invite link.
   res.json({ room: { ...room, livekitRoomName: undefined } });
 });
 
