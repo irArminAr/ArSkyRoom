@@ -151,6 +151,10 @@ async function removeInactiveRooms() {
 
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'Ar SkyRoom API', version: '0.2.0' }));
+app.get('/api/health/ready', asyncRoute(async (_req, res) => {
+  await roomService.listRooms();
+  res.json({ status: 'ready', service: 'Ar SkyRoom API', media: 'LiveKit connected' });
+}));
 
 app.post('/api/auth/register', asyncRoute(async (req, res) => {
   const username = normalizeUsername(req.body?.username);
