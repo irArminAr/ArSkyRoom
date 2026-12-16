@@ -1,0 +1,16 @@
+{
+  "name": "arskyroom",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Ar SkyRoom - self-hosted online meetings and classrooms",
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm:dev:server\" \"npm:dev:web\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix web run build",
+    "start:server": "npm --prefix server start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
