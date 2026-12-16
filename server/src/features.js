@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createReadStream } from 'node:fs';
-import { mkdir, unlink } from 'node:fs/promises';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import multer from 'multer';
 import {
@@ -12,12 +13,13 @@ import {
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '../data'));
 const PRESENTATION_DIR = path.join(DATA_DIR, 'presentations');
 const LIVEKIT_URL = process.env.LIVEKIT_URL || 'ws://localhost:7880';
 const LIVEKIT_HTTP_URL = LIVEKIT_URL.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:');
-const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
-const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
+const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || 'devkey';
+const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
 
 const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
 const MAX_WHITEBOARD_STROKES = 500;
@@ -310,9 +312,7 @@ export function registerMeetingFeatureRoutes(app, {
     const roomDirectory = path.join(PRESENTATION_DIR, room.id);
     await mkdir(roomDirectory, { recursive: true });
     const storageName = `${id}${extension}`;
-    await import('node:fs/promises').then(({ writeFile }) =>
-      writeFile(path.join(roomDirectory, storageName), req.file.buffer, { flag: 'wx' })
-    );
+    await writeFile(path.join(roomDirectory, storageName), req.file.buffer, { flag: 'wx' });
     const presentation = {
       id,
       name: path.basename(req.file.originalname).slice(0, 140),
