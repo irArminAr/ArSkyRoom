@@ -32,6 +32,9 @@ jobs:
         run: |
           node --check src/index.js
           node --check src/features.js
+      - name: Verify server SDK imports
+        working-directory: server
+        run: node --input-type=module -e "await import('./src/features.js'); console.log('Server feature modules loaded successfully')"
   build:
     runs-on: ubuntu-latest
     steps:
