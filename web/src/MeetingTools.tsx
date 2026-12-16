@@ -5,7 +5,7 @@ import { RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
-  CircleDot, Download, DoorOpen, FileText, FileUp, Film, Image, Loader2, Mic, MonitorUp, Music2, PenLine,
+  CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Image, Link2, Loader2, Mic, MonitorUp, Music2, PenLine,
   Presentation, Radio, Square, Trash2, Upload, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
@@ -17,7 +17,7 @@ type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: Permiss
 type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default'; microphoneEnabled: boolean; cameraEnabled: boolean };
 type RoomChatMessage = { id: string; userId: string; username: string; message: string; createdAt: string };
 type BannedUser = { id: string; username: string };
-type MediaFile = { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'document'; mimeType: string; size: number; createdAt: string; createdBy: string };
+type MediaFile = { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'document' | 'link'; mimeType: string; size: number; createdAt: string; createdBy: string; url?: string };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
   id: string;
@@ -228,6 +228,11 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [tab, setTab] = useState<'upload' | 'link' | 'list'>('list');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkName, setLinkName] = useState('');
+  const [preview, setPreview] = useState<{ file: MediaFile; url: string } | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     const result = await api<{ files: MediaFile[] }>(`/api/rooms/${encodeURIComponent(code)}/files`);
@@ -242,6 +247,10 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [code]);
+
+  useEffect(() => () => {
+    if (preview?.url) URL.revokeObjectURL(preview.url);
+  }, [preview]);
 
   async function uploadFile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -258,6 +267,7 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
       await api(`/api/rooms/${encodeURIComponent(code)}/files`, { method: 'POST', body });
       form.reset();
       await refresh();
+      setTab('list');
       setMessage('فایل با موفقیت به جلسه اضافه شد.');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'بارگذاری فایل انجام نشد.');
@@ -266,7 +276,52 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
     }
   }
 
+  async function addLink(event: FormEvent) {
+    event.preventDefault();
+    if (!linkUrl.trim()) return;
+    setUploading(true);
+    setError('');
+    setMessage('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/files/link`, {
+        method: 'POST',
+        body: JSON.stringify({ url: linkUrl, name: linkName }),
+      });
+      setLinkUrl('');
+      setLinkName('');
+      await refresh();
+      setTab('list');
+      setMessage('پیوند به فهرست فایل‌های جلسه اضافه شد.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'افزودن پیوند انجام نشد.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function viewFile(file: MediaFile) {
+    if (file.kind === 'link' && file.url) {
+      window.open(file.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    setPreviewBusy(true);
+    setError('');
+    try {
+      const blob = await apiBlob(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}/download`);
+      const url = URL.createObjectURL(blob);
+      setPreview({ file, url });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'نمایش فایل انجام نشد.');
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
   async function downloadFile(file: MediaFile) {
+    if (file.kind === 'link' && file.url) {
+      window.open(file.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
     setError('');
     try {
       const blob = await apiBlob(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}/download`);
@@ -284,34 +339,62 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
   }
 
   async function removeFile(file: MediaFile) {
-    if (!window.confirm(`فایل «${file.name}» حذف شود؟`)) return;
+    if (!window.confirm(`«${file.name}» از جلسه حذف شود؟`)) return;
     try {
       await api(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}`, { method: 'DELETE' });
       await refresh();
+      setMessage('مورد انتخاب‌شده حذف شد.');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'حذف فایل انجام نشد.');
     }
   }
 
   return <div className="tool-pane skyroom-files-pane">
-    <div className="skyroom-files-heading"><b>فایل‌های جلسه</b><span>تصویر، ویدئو، صوت، PDF و PowerPoint</span></div>
-    {isModerator && <form className="skyroom-file-upload" onSubmit={uploadFile}>
+    <div className="skyroom-files-heading"><b>مدیریت فایل‌های جلسه</b><span>بارگذاری فایل، افزودن آدرس اینترنتی و فهرست همه موارد</span></div>
+    {isModerator && <div className="skyroom-file-tabs">
+      <button className={tab === 'upload' ? 'selected' : ''} onClick={() => setTab('upload')}><Upload size={13}/> بارگذاری فایل</button>
+      <button className={tab === 'link' ? 'selected' : ''} onClick={() => setTab('link')}><Link2 size={13}/> آدرس اینترنتی</button>
+      <button className={tab === 'list' ? 'selected' : ''} onClick={() => setTab('list')}><FolderOpen size={13}/> فهرست فایل‌ها</button>
+    </div>}
+    {!isModerator && <div className="skyroom-file-tabs"><button className="selected" onClick={() => setTab('list')}><FolderOpen size={13}/> فهرست فایل‌ها</button></div>}
+    {isModerator && tab === 'upload' && <form className="skyroom-file-upload" onSubmit={uploadFile}>
       <input name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/wav,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" required/>
-      <button className="btn btn-primary" disabled={uploading}>{uploading ? 'در حال بارگذاری…' : 'افزودن فایل'}</button>
-      <small>حداکثر ۵۰ مگابایت برای هر فایل</small>
+      <button className="btn btn-primary" disabled={uploading}>{uploading ? 'در حال بارگذاری…' : 'انتخاب و بارگذاری فایل'}</button>
+      <small>تصویر، ویدئو، صوت، PDF و PPTX · حداکثر ۵۰ مگابایت برای هر فایل</small>
+    </form>}
+    {isModerator && tab === 'link' && <form className="skyroom-file-upload" onSubmit={addLink}>
+      <label>عنوان پیوند<input value={linkName} onChange={event => setLinkName(event.target.value)} placeholder="مثلاً وب‌سایت یا منبع آموزشی"/></label>
+      <label>آدرس اینترنتی<input type="url" required value={linkUrl} onChange={event => setLinkUrl(event.target.value)} placeholder="https://example.com"/></label>
+      <button className="btn btn-primary" disabled={uploading || !linkUrl.trim()}>{uploading ? 'در حال ثبت…' : 'افزودن آدرس به جلسه'}</button>
+      <small>پیوند فقط ذخیره و در مرورگر اعضا باز می‌شود؛ سرور آن را واکشی نمی‌کند.</small>
     </form>}
     {error && <div className="error">{error}</div>}
     {message && <div className="success-message">{message}</div>}
-    {loading ? <div className="empty small-empty">در حال دریافت فایل‌ها…</div>
-      : files.length === 0 ? <div className="empty small-empty">فایلی به این جلسه اضافه نشده است.</div>
-      : <div className="skyroom-file-list">
-        {files.map(file => <article className="skyroom-file-row" key={file.id}>
-          <div className="skyroom-file-kind">{file.kind === 'image' ? <Image size={17}/> : file.kind === 'video' ? <Film size={17}/> : file.kind === 'audio' ? <Music2 size={17}/> : <FileText size={17}/>}</div>
-          <div className="skyroom-file-info"><b>{file.name}</b><small>{formatFileSize(file.size)} · {file.createdBy}</small></div>
-          <button type="button" className="tool-chip" onClick={() => void downloadFile(file)}><Download size={14}/> دریافت</button>
+    {tab === 'list' && <div className="skyroom-file-list">
+      <div className="tool-section-title"><b>فهرست فایل‌ها و پیوندها</b><span>{files.length} مورد</span><button className="text-button" onClick={() => void refresh()}>به‌روزرسانی</button></div>
+      {loading ? <div className="empty small-empty">در حال دریافت فایل‌ها…</div>
+        : files.length === 0 ? <div className="empty small-empty">هنوز فایلی به جلسه اضافه نشده است.</div>
+        : files.map(file => <article className="skyroom-file-row" key={file.id}>
+          <div className="skyroom-file-kind">{file.kind === 'image' ? <Image size={17}/> : file.kind === 'video' ? <Film size={17}/> : file.kind === 'audio' ? <Music2 size={17}/> : file.kind === 'link' ? <Link2 size={17}/> : <FileText size={17}/>}</div>
+          <div className="skyroom-file-info"><b>{file.name}</b><small>{file.kind === 'link' ? file.url : `${formatFileSize(file.size)} · ${file.createdBy}`}</small></div>
+          <button type="button" className="tool-chip" onClick={() => void viewFile(file)} disabled={previewBusy}>
+            {file.kind === 'link' ? <ExternalLink size={14}/> : <Eye size={14}/>} {file.kind === 'link' ? 'بازکردن' : 'نمایش'}
+          </button>
+          {file.kind !== 'link' && <button type="button" className="tool-chip" onClick={() => void downloadFile(file)}><Download size={14}/> دریافت</button>}
           {isModerator && <button type="button" className="tool-chip danger-chip" onClick={() => void removeFile(file)}><Trash2 size={14}/> حذف</button>}
         </article>)}
-      </div>}
+    </div>}
+    {preview && <div className="skyroom-file-preview" role="dialog" aria-modal="true" aria-label="پیش‌نمایش فایل">
+      <div className="skyroom-file-preview-head"><b>{preview.file.name}</b><button type="button" className="icon-btn" onClick={() => setPreview(null)} aria-label="بستن پیش‌نمایش"><X size={15}/></button></div>
+      <div className="skyroom-file-preview-content">
+        {preview.file.kind === 'image' && <img src={preview.url} alt={preview.file.name}/>}
+        {preview.file.kind === 'video' && <video src={preview.url} controls playsInline/>}
+        {preview.file.kind === 'audio' && <audio src={preview.url} controls/>}
+        {preview.file.kind === 'document' && preview.file.name.toLowerCase().endsWith('.pptx')
+          ? <PptxViewer src={preview.url} options={{ mode: 'slideshow', scale: 'contain', textDirection: 'auto', dir: 'rtl' }}/>
+          : preview.file.kind === 'document' && <iframe src={preview.url} title={preview.file.name}/>}
+      </div>
+    </div>}
   </div>;
 }
 

@@ -377,8 +377,8 @@ export function registerMeetingFeatureRoutes(app, {
             (wantedSource === 1 && sourceName.includes('camera'));
           const trackSid = track.sid || track.trackSid;
           if (!matchesSource || !trackSid) continue;
-          await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, true);
-          mutedTracks += 1;
+          await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, isMute);
+          if (isMute) mutedTracks += 1;
         }
       }
       room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
@@ -785,6 +785,49 @@ export function registerMeetingFeatureRoutes(app, {
     res.json({ files: (room.mediaFiles || []).map(publicRoomMedia) });
   }));
 
+
+  app.post('/api/rooms/:code/files/link', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند آدرس فایل اضافه کند.' });
+
+    const rawUrl = String(req.body?.url || '').trim();
+    const rawName = String(req.body?.name || '').trim();
+    if (!rawUrl || rawUrl.length > 2048) return res.status(400).json({ error: 'آدرس اینترنتی معتبر نیست.' });
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return res.status(400).json({ error: 'قالب آدرس اینترنتی معتبر نیست.' });
+    }
+    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+      return res.status(400).json({ error: 'فقط آدرس عمومی HTTP یا HTTPS بدون اطلاعات ورود پذیرفته می‌شود.' });
+    }
+    room.mediaFiles ||= [];
+    if (room.mediaFiles.length >= MAX_ROOM_MEDIA_FILES) {
+      return res.status(409).json({ error: 'هر جلسه حداکثر می‌تواند ۴۰ فایل و پیوند داشته باشد.' });
+    }
+    const asset = {
+      id: randomUUID(),
+      name: (rawName || parsed.hostname).slice(0, 140),
+      kind: 'link',
+      mimeType: 'text/uri-list',
+      size: 0,
+      url: parsed.toString(),
+      createdAt: new Date().toISOString(),
+      createdBy: req.user.username,
+      storageName: null,
+    };
+    room.mediaFiles.push(asset);
+    try {
+      await persistStore();
+    } catch (error) {
+      room.mediaFiles = room.mediaFiles.filter((entry) => entry.id !== asset.id);
+      throw error;
+    }
+    res.status(201).json({ file: publicRoomMedia(asset) });
+  }));
+
   app.post('/api/rooms/:code/files', auth(), uploadRoomMedia, asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
@@ -867,7 +910,9 @@ export function registerMeetingFeatureRoutes(app, {
       room.mediaFiles.splice(index, 0, file);
       throw error;
     }
-    await unlink(path.join(MEDIA_FILES_DIR, room.id, file.storageName)).catch(() => {});
+    if (file.storageName) {
+      await unlink(path.join(MEDIA_FILES_DIR, room.id, file.storageName)).catch(() => {});
+    }
     res.json({ deleted: true });
   }));
 
