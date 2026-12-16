@@ -424,13 +424,13 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   };
 
   return <div className="tool-pane whiteboard-pane">
-    <div className="whiteboard-toolbar">
+    {canEdit && <div className="whiteboard-toolbar">
       <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('pen')}><PenLine size={14}/> قلم</button>
       <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('eraser')}><Square size={14}/> پاک‌کن</button>
       <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={e => {setColor(e.target.value);setTool('pen');}}/></label>
       <label className="width-control"><span>ضخامت</span><input type="range" min="1" max="12" value={width} onChange={e => setWidth(Number(e.target.value))}/></label>
-      {canEdit && <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>}
-    </div>
+      <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>
+    </div>}
     <div className="whiteboard-canvas-wrap">
       {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
       <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
