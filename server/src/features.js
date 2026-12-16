@@ -77,8 +77,28 @@ function roomFor(store, code) {
 }
 
 function isRoomOwner(room, user) {
-  return Boolean(room && user && (room.ownerId === user.id || user.role === 'admin'));
+  return Boolean(room && user && room.ownerId === user.id);
 }
+
+function isRoomAdmin(room, user) {
+  return Boolean(room && user && (
+    room.ownerId === user.id ||
+    user.role === 'admin' ||
+    (room.adminUserIds || []).includes(user.id)
+  ));
+}
+
+const MEDIA_PERMISSION_SOURCES = {
+  microphone: [2],
+  camera: [1],
+  screen: [3, 4],
+};
+
+const MEDIA_PERMISSION_LABELS = {
+  microphone: 'میکروفون',
+  camera: 'دوربین',
+  screen: 'اشتراک صفحه',
+};
 
 function metadataFor(eventParticipant) {
   try {
@@ -166,6 +186,7 @@ export function registerMeetingFeatureRoutes(app, {
   persistStore,
   auth,
   asyncRoute,
+  roomService,
 }) {
   store.attendance ||= [];
   store.recordings ||= [];
@@ -173,6 +194,145 @@ export function registerMeetingFeatureRoutes(app, {
 
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+
+
+  app.get('/api/rooms/:code/permission-requests', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    room.permissionRequests ||= [];
+    const now = Date.now();
+    let changed = false;
+    for (const request of room.permissionRequests) {
+      if (request.status === 'pending' && Date.parse(request.expiresAt) <= now) {
+        request.status = 'expired';
+        changed = true;
+      }
+    }
+    if (changed) await persistStore();
+    const visible = (request) => ({
+      id: request.id,
+      targetIdentity: request.targetIdentity,
+      requesterName: request.requesterName,
+      permission: request.permission,
+      status: request.status,
+      createdAt: request.createdAt,
+      expiresAt: request.expiresAt,
+    });
+    res.json({
+      incoming: room.permissionRequests
+        .filter((request) => request.targetUserId === req.user.id)
+        .slice(-20)
+        .reverse()
+        .map(visible),
+      outgoing: room.permissionRequests
+        .filter((request) => request.requesterUserId === req.user.id)
+        .slice(-20)
+        .reverse()
+        .map(visible),
+    });
+  }));
+
+  app.post('/api/rooms/:code/permission-requests', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomAdmin(room, req.user)) {
+      return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند درخواست دسترسی بفرستد.' });
+    }
+    const targetIdentity = String(req.body?.targetIdentity || '').trim().slice(0, 120);
+    const permission = String(req.body?.permission || '');
+    if (!targetIdentity || !MEDIA_PERMISSION_SOURCES[permission]) {
+      return res.status(400).json({ error: 'شرکت‌کننده یا نوع دسترسی معتبر نیست.' });
+    }
+    const participants = await roomService.listParticipants(room.livekitRoomName);
+    const target = participants.find((participant) => participant.identity === targetIdentity);
+    if (!target) return res.status(404).json({ error: 'این شرکت‌کننده دیگر در جلسه حضور ندارد.' });
+    const targetMetadata = metadataFor(target);
+    if (!targetMetadata.userId) return res.status(409).json({ error: 'هویت حساب این شرکت‌کننده تأیید نشد.' });
+    if (targetMetadata.userId === req.user.id) return res.status(400).json({ error: 'نمی‌توانید برای خودتان درخواست بفرستید.' });
+
+    room.permissionRequests ||= [];
+    const now = Date.now();
+    for (const request of room.permissionRequests) {
+      if (request.status === 'pending' && Date.parse(request.expiresAt) <= now) request.status = 'expired';
+    }
+    const duplicate = room.permissionRequests.find((request) =>
+      request.status === 'pending' &&
+      request.targetIdentity === targetIdentity &&
+      request.permission === permission &&
+      Date.parse(request.expiresAt) > now
+    );
+    if (duplicate) return res.status(409).json({ error: 'درخواست مشابهی برای این کاربر در انتظار پاسخ است.' });
+
+    const request = {
+      id: randomUUID(),
+      targetUserId: targetMetadata.userId,
+      targetIdentity,
+      requesterUserId: req.user.id,
+      requesterName: req.user.username,
+      permission,
+      status: 'pending',
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + 60_000).toISOString(),
+    };
+    room.permissionRequests.push(request);
+    if (room.permissionRequests.length > 200) room.permissionRequests.splice(0, room.permissionRequests.length - 200);
+    await persistStore();
+    res.status(201).json({ request: {
+      id: request.id,
+      permission: request.permission,
+      status: request.status,
+      expiresAt: request.expiresAt,
+    } });
+  }));
+
+  app.post('/api/rooms/:code/permission-requests/:id/respond', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    const request = (room.permissionRequests || []).find((entry) => entry.id === req.params.id);
+    if (!request) return res.status(404).json({ error: 'درخواست پیدا نشد.' });
+    if (request.targetUserId !== req.user.id) {
+      return res.status(403).json({ error: 'فقط دریافت‌کننده درخواست می‌تواند پاسخ بدهد.' });
+    }
+    if (request.status !== 'pending') {
+      return res.status(409).json({ error: 'این درخواست قبلاً تعیین تکلیف شده است.' });
+    }
+    if (Date.parse(request.expiresAt) <= Date.now()) {
+      request.status = 'expired';
+      await persistStore();
+      return res.status(410).json({ error: 'مهلت پاسخ به این درخواست تمام شده است.' });
+    }
+
+    const accepted = req.body?.accepted === true;
+    if (accepted) {
+      const participants = await roomService.listParticipants(room.livekitRoomName);
+      const target = participants.find((participant) => participant.identity === request.targetIdentity);
+      if (!target || metadataFor(target).userId !== req.user.id) {
+        request.status = 'expired';
+        await persistStore();
+        return res.status(410).json({ error: 'اتصال شما به جلسه تغییر کرده است؛ درخواست جدیدی لازم است.' });
+      }
+      room.mediaGrantsByIdentity ||= {};
+      const currentSources = Array.isArray(room.mediaGrantsByIdentity[request.targetIdentity])
+        ? room.mediaGrantsByIdentity[request.targetIdentity]
+        : [];
+      const nextSources = [...new Set([...currentSources, ...MEDIA_PERMISSION_SOURCES[request.permission]])];
+      await roomService.updateParticipant(room.livekitRoomName, request.targetIdentity, {
+        permission: {
+          canPublish: true,
+          canPublishSources: nextSources,
+          canSubscribe: true,
+          canPublishData: true,
+        },
+      });
+      room.mediaGrantsByIdentity[request.targetIdentity] = nextSources;
+      request.status = 'accepted';
+    } else {
+      request.status = 'declined';
+    }
+    request.respondedAt = new Date().toISOString();
+    await persistStore();
+    res.json({ id: request.id, status: request.status, permission: request.permission });
+  }));
 
   app.get('/api/health/recording', asyncRoute(async (_req, res) => {
     const config = getS3Config();
@@ -254,6 +414,7 @@ export function registerMeetingFeatureRoutes(app, {
           const participant = event.participant || {};
           const sid = participant.sid || '';
           const identity = participant.identity || '';
+          if (identity && room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[identity];
           const activeEntry = [...store.attendance].reverse().find((entry) =>
             entry.roomId === room.id &&
             !entry.leftAt &&
@@ -303,6 +464,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.post('/api/rooms/:code/whiteboard/strokes', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomAdmin(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه اجازه ویرایش تخته را دارد.' });
     try {
       const stroke = sanitizeStroke(req.body?.stroke, req.user.username);
       room.whiteboardStrokes ||= [];
@@ -320,7 +482,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.delete('/api/rooms/:code/whiteboard', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
-    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند تخته را پاک کند.' });
+    if (!isRoomAdmin(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند تخته را پاک کند.' });
     room.whiteboardStrokes = [];
     room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
     await persistStore();
