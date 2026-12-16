@@ -293,13 +293,33 @@ export function registerMeetingFeatureRoutes(app, {
     const targetParticipants = participants.filter((participant) => metadataFor(participant).userId === target.id);
 
     if (action === 'unban') {
+      const previousBanned = [...room.bannedUserIds];
+      const previousLogLength = room.moderationLog.length;
       room.bannedUserIds = room.bannedUserIds.filter((id) => id !== target.id);
       room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
-      await persistStore();
+      try {
+        await persistStore();
+      } catch (error) {
+        room.bannedUserIds = previousBanned;
+        room.moderationLog.length = previousLogLength;
+        throw error;
+      }
       return res.json({ action, username: target.username, unbanned: true });
     }
 
     if (action === 'ban' || action === 'kick') {
+      const previousBanned = [...room.bannedUserIds];
+      const previousLogLength = room.moderationLog.length;
+      const previousUserGrant = Array.isArray(room.mediaGrantsByUserId?.[target.id])
+        ? [...room.mediaGrantsByUserId[target.id]]
+        : null;
+      const previousIdentityGrants = { ...(room.mediaGrantsByIdentity || {}) };
+      const previousRequests = (room.permissionRequests || []).map((request) => ({
+        request,
+        status: request.status,
+        respondedAt: request.respondedAt,
+      }));
+
       if (action === 'ban' && !room.bannedUserIds.includes(target.id)) {
         room.bannedUserIds.push(target.id);
       }
@@ -317,7 +337,24 @@ export function registerMeetingFeatureRoutes(app, {
         if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
       }
       room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
-      await persistStore();
+      try {
+        await persistStore();
+      } catch (error) {
+        room.bannedUserIds = previousBanned;
+        if (previousUserGrant) {
+          room.mediaGrantsByUserId ||= {};
+          room.mediaGrantsByUserId[target.id] = previousUserGrant;
+        } else if (room.mediaGrantsByUserId) {
+          delete room.mediaGrantsByUserId[target.id];
+        }
+        room.mediaGrantsByIdentity = previousIdentityGrants;
+        room.moderationLog.length = previousLogLength;
+        for (const saved of previousRequests) {
+          saved.request.status = saved.status;
+          saved.request.respondedAt = saved.respondedAt;
+        }
+        throw error;
+      }
       let removed = 0;
       for (const participant of targetParticipants) {
         try {
@@ -333,9 +370,11 @@ export function registerMeetingFeatureRoutes(app, {
     const wantedSource = action.endsWith('microphone') ? 2 : 1;
     const isMute = action.startsWith('mute_');
     room.mediaRestrictionsByUserId ||= {};
+    const hadRestrictions = Object.hasOwn(room.mediaRestrictionsByUserId, target.id);
     const currentRestrictions = Array.isArray(room.mediaRestrictionsByUserId[target.id])
       ? [...room.mediaRestrictionsByUserId[target.id]]
       : [];
+    const previousLogLength = room.moderationLog.length;
     room.mediaRestrictionsByUserId[target.id] = isMute
       ? [...new Set([...currentRestrictions, wantedSource])]
       : currentRestrictions.filter((source) => source !== wantedSource);
@@ -367,7 +406,9 @@ export function registerMeetingFeatureRoutes(app, {
       room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
       await persistStore();
     } catch (error) {
-      room.mediaRestrictionsByUserId[target.id] = currentRestrictions;
+      if (hadRestrictions) room.mediaRestrictionsByUserId[target.id] = currentRestrictions;
+      else delete room.mediaRestrictionsByUserId[target.id];
+      room.moderationLog.length = previousLogLength;
       for (const participant of targetParticipants) {
         await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
           permission: { ...getRoomPublishPolicy(room, target), canSubscribe: true, canPublishData: true },
