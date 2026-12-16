@@ -1,6 +1,6 @@
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:4000').replace(/\/$/, '');
 
-export type User = { id: string; username: string; role: 'admin' | 'member'; createdAt: string };
+export type User = { id: string; username: string; role: 'admin' | 'default'; createdAt: string };
 export type Room = {
   id: string; code: string; title: string; description: string; maxParticipants: number;
   visibility: 'public' | 'private'; ownerId?: string; ownerName?: string; createdAt: string;
