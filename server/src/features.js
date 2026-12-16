@@ -265,10 +265,18 @@ export function registerMeetingFeatureRoutes(app, {
       message: content,
       createdAt: new Date(now).toISOString(),
     };
+    const previousMessages = [...room.chatMessages];
+    const previousLastActivity = room.lastActivityAt;
     room.chatMessages.push(message);
     if (room.chatMessages.length > 1000) room.chatMessages.splice(0, room.chatMessages.length - 1000);
     room.lastActivityAt = message.createdAt;
-    await persistStore();
+    try {
+      await persistStore();
+    } catch (error) {
+      room.chatMessages = previousMessages;
+      room.lastActivityAt = previousLastActivity;
+      throw error;
+    }
     res.status(201).json({ message });
   }));
 
@@ -279,8 +287,13 @@ export function registerMeetingFeatureRoutes(app, {
     room.chatMessages ||= [];
     const index = room.chatMessages.findIndex((entry) => entry.id === req.params.id);
     if (index < 0) return res.status(404).json({ error: 'پیام پیدا نشد.' });
-    room.chatMessages.splice(index, 1);
-    await persistStore();
+    const [removed] = room.chatMessages.splice(index, 1);
+    try {
+      await persistStore();
+    } catch (error) {
+      room.chatMessages.splice(index, 0, removed);
+      throw error;
+    }
     res.json({ deleted: true });
   }));
 
@@ -511,6 +524,12 @@ export function registerMeetingFeatureRoutes(app, {
     }
 
     room.permissionRequests ||= [];
+    const previousRequests = [...room.permissionRequests];
+    const previousStatuses = room.permissionRequests.map((request) => ({
+      request,
+      status: request.status,
+      respondedAt: request.respondedAt,
+    }));
     const now = Date.now();
     for (const request of room.permissionRequests) {
       if (request.status === 'pending' && Date.parse(request.expiresAt) <= now) request.status = 'expired';
@@ -537,7 +556,16 @@ export function registerMeetingFeatureRoutes(app, {
     };
     room.permissionRequests.push(request);
     if (room.permissionRequests.length > 200) room.permissionRequests.splice(0, room.permissionRequests.length - 200);
-    await persistStore();
+    try {
+      await persistStore();
+    } catch (error) {
+      room.permissionRequests = previousRequests;
+      for (const saved of previousStatuses) {
+        saved.request.status = saved.status;
+        saved.request.respondedAt = saved.respondedAt;
+      }
+      throw error;
+    }
     res.status(201).json({ request: {
       id: request.id,
       permission: request.permission,
@@ -782,18 +810,28 @@ export function registerMeetingFeatureRoutes(app, {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه اجازه ویرایش تخته را دارد.' });
+    let stroke;
     try {
-      const stroke = sanitizeWhiteboardStroke(req.body?.stroke, req.user.username);
-      room.whiteboardStrokes ||= [];
-      room.whiteboardStrokes.push(stroke);
-      if (room.whiteboardStrokes.length > MAX_WHITEBOARD_STROKES) {
-        room.whiteboardStrokes.splice(0, room.whiteboardStrokes.length - MAX_WHITEBOARD_STROKES);
-      }
-      await persistStore();
-      res.status(201).json({ stroke });
+      stroke = sanitizeWhiteboardStroke(req.body?.stroke, req.user.username);
     } catch (error) {
-      res.status(400).json({ error: error.message || 'قلم قابل ذخیره نیست.' });
+      return res.status(400).json({ error: error.message || 'قلم قابل ذخیره نیست.' });
     }
+    room.whiteboardStrokes ||= [];
+    const previousStrokes = [...room.whiteboardStrokes];
+    const previousRevision = Number(room.whiteboardRevision || 0);
+    room.whiteboardStrokes.push(stroke);
+    if (room.whiteboardStrokes.length > MAX_WHITEBOARD_STROKES) {
+      room.whiteboardStrokes.splice(0, room.whiteboardStrokes.length - MAX_WHITEBOARD_STROKES);
+    }
+    room.whiteboardRevision = previousRevision + 1;
+    try {
+      await persistStore();
+    } catch (error) {
+      room.whiteboardStrokes = previousStrokes;
+      room.whiteboardRevision = previousRevision;
+      throw error;
+    }
+    res.status(201).json({ stroke, revision: room.whiteboardRevision });
   }));
 
 
@@ -804,9 +842,16 @@ export function registerMeetingFeatureRoutes(app, {
     room.whiteboardStrokes ||= [];
     const index = room.whiteboardStrokes.findIndex((stroke) => stroke.id === req.params.strokeId);
     if (index < 0) return res.status(404).json({ error: 'حرکت موردنظر دیگر روی تخته وجود ندارد.' });
+    const previousRevision = Number(room.whiteboardRevision || 0);
     const [removed] = room.whiteboardStrokes.splice(index, 1);
-    room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
-    await persistStore();
+    room.whiteboardRevision = previousRevision + 1;
+    try {
+      await persistStore();
+    } catch (error) {
+      room.whiteboardStrokes.splice(index, 0, removed);
+      room.whiteboardRevision = previousRevision;
+      throw error;
+    }
     res.json({ removedId: removed.id, revision: room.whiteboardRevision });
   }));
 
@@ -814,9 +859,17 @@ export function registerMeetingFeatureRoutes(app, {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند تخته را پاک کند.' });
+    const previousStrokes = room.whiteboardStrokes || [];
+    const previousRevision = Number(room.whiteboardRevision || 0);
     room.whiteboardStrokes = [];
-    room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
-    await persistStore();
+    room.whiteboardRevision = previousRevision + 1;
+    try {
+      await persistStore();
+    } catch (error) {
+      room.whiteboardStrokes = previousStrokes;
+      room.whiteboardRevision = previousRevision;
+      throw error;
+    }
     res.json({ cleared: true, revision: room.whiteboardRevision });
   }));
 
