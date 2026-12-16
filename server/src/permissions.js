@@ -70,3 +70,10 @@ export function getRoomPublishPolicy(room, user) {
     canPublishSources: allowedSources,
   };
 }
+
+export function mediaSourcesForPermission(permission) {
+  if (permission === 'microphone') return [2];
+  if (permission === 'camera') return [1];
+  if (permission === 'screen') return [3, 4];
+  return [];
+}

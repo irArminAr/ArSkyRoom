@@ -11,7 +11,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
-import { getRoomRole, getRoomPublishPolicy } from './permissions.js';
+import { getRoomRole, getRoomPublishPolicy, mediaSourcesForPermission } from './permissions.js';
+import { toPublicRoom } from './room-public.js';
 import { createRegistrationQueue, normalizeUsername } from './registration.js';
 import { createCloudflareIceServers } from './turn.js';
 
@@ -66,6 +67,20 @@ async function initStore() {
       activePresentationId: room.activePresentationId || null,
       activePresentationPage: Number(room.activePresentationPage || 0),
     }));
+    // Migrate accepted media permissions from transient LiveKit identities to user IDs.
+    for (const room of store.rooms) {
+      room.mediaGrantsByUserId ||= {};
+      for (const request of room.permissionRequests || []) {
+        if (request.status !== 'accepted' || !request.targetUserId) continue;
+        const sources = mediaSourcesForPermission(request.permission);
+        if (!sources.length) continue;
+        const current = Array.isArray(room.mediaGrantsByUserId[request.targetUserId])
+          ? room.mediaGrantsByUserId[request.targetUserId]
+          : [];
+        room.mediaGrantsByUserId[request.targetUserId] = [...new Set([...current, ...sources])];
+      }
+    }
+
     // Migrate old member accounts to the least-privileged default role.
     store.users = store.users.map((user) => ({ ...user, role: user.role === 'admin' ? 'admin' : 'default' }));
     await persistStore();
@@ -263,7 +278,7 @@ app.get('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const rooms = store.rooms
     .filter((room) => room.ownerId === req.user.id || room.visibility === 'public')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map(({ livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, bannedUserIds, moderationLog, ...room }) => room);
+    .map(toPublicRoom);
   res.json({ rooms });
 }));
 
@@ -305,16 +320,15 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
     await persistStore();
     throw error;
   }
-  res.status(201).json({ room });
+  res.status(201).json({ room: toPublicRoom(room) });
 }));
 
 app.get('/api/rooms/:code', auth(), (req, res) => {
   const requestedAddress = normalizeRoomAddress(req.params.code);
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
-  // Internal permission and identity maps are never exposed in the room payload.
-  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, bannedUserIds, moderationLog, ...publicRoom } = room;
-  res.json({ room: publicRoom });
+  // Keep the room response limited to fields intended for client display.
+  res.json({ room: toPublicRoom(room) });
 });
 
 app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {

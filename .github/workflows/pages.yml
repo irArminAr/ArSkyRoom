@@ -36,7 +36,8 @@ jobs:
           node --check src/turn.js
           node --check src/chat.js
           node --check src/chat.js
-          node --test src/permissions.test.js src/registration.test.js src/turn.test.js src/chat.test.js src/chat.test.js
+          node --check src/room-public.js
+          node --test src/permissions.test.js src/registration.test.js src/turn.test.js src/chat.test.js src/room-public.test.js src/chat.test.js
       - name: Verify server SDK imports
         working-directory: server
         run: node --input-type=module -e "await import('./src/features.js'); console.log('Server feature modules loaded successfully')"

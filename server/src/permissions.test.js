@@ -6,6 +6,7 @@ import {
   isRoomOwner,
   roomRoleCapabilities,
   getRoomPublishPolicy,
+  mediaSourcesForPermission,
 } from './permissions.js';
 
 const room = {
@@ -86,4 +87,11 @@ test('a default user with no grant or all granted sources muted cannot publish',
     canPublish: false,
     canPublishSources: [],
   });
+});
+
+test('media permission names map to the intended LiveKit source IDs', () => {
+  assert.deepEqual(mediaSourcesForPermission('microphone'), [2]);
+  assert.deepEqual(mediaSourcesForPermission('camera'), [1]);
+  assert.deepEqual(mediaSourcesForPermission('screen'), [3, 4]);
+  assert.deepEqual(mediaSourcesForPermission('unknown'), []);
 });
