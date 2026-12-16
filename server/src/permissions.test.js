@@ -95,3 +95,9 @@ test('media permission names map to the intended LiveKit source IDs', () => {
   assert.deepEqual(mediaSourcesForPermission('screen'), [3, 4]);
   assert.deepEqual(mediaSourcesForPermission('unknown'), []);
 });
+
+test('a banned former admin loses moderator access in that room', () => {
+  const bannedRoom = { ...room, bannedUserIds: ['admin-1'] };
+  assert.equal(isRoomModerator(bannedRoom, { id: 'admin-1', role: 'admin' }), false);
+  assert.equal(isRoomModerator(bannedRoom, { id: 'owner-1' }), true);
+});

@@ -176,8 +176,8 @@ export function registerMeetingFeatureRoutes(app, {
   const messageRate = new Map();
 
   async function canReadRoomContent(room, user) {
-    if (isRoomModerator(room, user)) return true;
     if ((room.bannedUserIds || []).includes(user.id)) return false;
+    if (isRoomModerator(room, user)) return true;
     const participants = await roomService.listParticipants(room.livekitRoomName);
     return participants.some((participant) => metadataFor(participant).userId === user.id);
   }
@@ -309,6 +309,9 @@ export function registerMeetingFeatureRoutes(app, {
           request.status = 'revoked';
           request.respondedAt = new Date().toISOString();
         }
+      }
+      if (action === 'ban' && room.mediaGrantsByUserId) {
+        delete room.mediaGrantsByUserId[target.id];
       }
       for (const participant of targetParticipants) {
         if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];

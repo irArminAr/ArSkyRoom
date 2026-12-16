@@ -43,6 +43,8 @@ export function roomRoleCapabilities(role) {
 }
 
 export function isRoomModerator(room, user) {
+  if (!room || !user?.id) return false;
+  if (Array.isArray(room.bannedUserIds) && room.bannedUserIds.includes(user.id)) return false;
   const role = getRoomRole(room, user);
   return role === 'owner' || role === 'admin';
 }
