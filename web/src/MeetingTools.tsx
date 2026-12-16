@@ -6,7 +6,7 @@ import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
   CircleDot, Download, DoorOpen, ExternalLink, Eye, FileText, FileUp, Film, FolderOpen, Headphones, Image, Link2, Loader2, Maximize, Mic, MonitorUp, Music2, PenLine,
-  Presentation, Radio, Settings, Square, Trash2, Type, Undo2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
+  Presentation, Radio, Settings, Square, Trash2, Type, Undo2, Upload, UserRound, Video, X, Users, ShieldCheck, Crown, UserCog, Clock, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
 
