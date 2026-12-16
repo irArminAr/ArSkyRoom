@@ -92,7 +92,7 @@ export function MeetingWorkspace({
   }, [role]);
 
   useEffect(() => {
-    const onLocalMetadataChanged = (participant: { identity: string; metadata?: string }) => {
+    const onLocalMetadataChanged = (_previousMetadata: string | undefined, participant: { identity: string; metadata?: string }) => {
       if (participant.identity !== room.localParticipant.identity) return;
       try {
         const metadata = JSON.parse(participant.metadata || '{}');
@@ -102,7 +102,7 @@ export function MeetingWorkspace({
       }
     };
     room.on(RoomEvent.ParticipantMetadataChanged, onLocalMetadataChanged);
-    onLocalMetadataChanged(room.localParticipant);
+    onLocalMetadataChanged(undefined, room.localParticipant);
     return () => { room.off(RoomEvent.ParticipantMetadataChanged, onLocalMetadataChanged); };
   }, [room]);
 
