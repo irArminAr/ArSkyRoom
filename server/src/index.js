@@ -13,6 +13,7 @@ import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
 import { getRoomRole, getRoomPublishPolicy, mediaSourcesForPermission } from './permissions.js';
 import { toPublicRoom } from './room-public.js';
+import { createSerialWriteQueue } from './persistence.js';
 import { createRegistrationQueue, normalizeUsername } from './registration.js';
 import { createCloudflareIceServers } from './turn.js';
 
@@ -28,7 +29,7 @@ const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
 const roomService = new RoomServiceClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 
 let store = { users: [], rooms: [] };
-let writeQueue = Promise.resolve();
+const enqueueWrite = createSerialWriteQueue();
 const runRegistration = createRegistrationQueue();
 
 async function initStore() {
@@ -92,12 +93,11 @@ async function initStore() {
 }
 
 function persistStore() {
-  writeQueue = writeQueue.then(async () => {
+  return enqueueWrite(async () => {
     const temp = `${DATA_FILE}.tmp`;
     await writeFile(temp, JSON.stringify(store, null, 2), 'utf8');
     await rename(temp, DATA_FILE);
   });
-  return writeQueue;
 }
 
 const app = express();
@@ -312,7 +312,12 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
 
   // Reserve the room in the store before awaiting LiveKit, preventing parallel requests from exceeding the limit.
   store.rooms.push(room);
-  await persistStore();
+  try {
+    await persistStore();
+  } catch (error) {
+    store.rooms = store.rooms.filter((entry) => entry.id !== id);
+    throw error;
+  }
   try {
     await roomService.createRoom({ name: room.livekitRoomName, maxParticipants });
   } catch (error) {
