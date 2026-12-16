@@ -508,38 +508,67 @@ export function registerMeetingFeatureRoutes(app, {
     }
 
     const accepted = req.body?.accepted === true;
-    if (accepted) {
-      const participants = await roomService.listParticipants(room.livekitRoomName);
-      const target = participants.find((participant) => participant.identity === request.targetIdentity);
-      if (!target || metadataFor(target).userId !== req.user.id) {
-        request.status = 'expired';
-        await persistStore();
-        return res.status(410).json({ error: 'اتصال شما به جلسه تغییر کرده است؛ درخواست جدیدی لازم است.' });
+    const previousStatus = request.status;
+    const previousRespondedAt = request.respondedAt;
+    const hadUserGrant = Object.hasOwn(room.mediaGrantsByUserId || {}, req.user.id);
+    const hadIdentityGrant = Object.hasOwn(room.mediaGrantsByIdentity || {}, request.targetIdentity);
+    const previousUserGrant = [...(room.mediaGrantsByUserId?.[req.user.id] || [])];
+    const previousIdentityGrant = [...(room.mediaGrantsByIdentity?.[request.targetIdentity] || [])];
+    let participant;
+
+    try {
+      if (accepted) {
+        const participants = await roomService.listParticipants(room.livekitRoomName);
+        participant = participants.find((entry) => entry.identity === request.targetIdentity);
+        if (!participant || metadataFor(participant).userId !== req.user.id) {
+          request.status = 'expired';
+          await persistStore();
+          return res.status(410).json({ error: 'اتصال شما به جلسه تغییر کرده است؛ درخواست جدیدی لازم است.' });
+        }
+
+        room.mediaGrantsByIdentity ||= {};
+        room.mediaGrantsByUserId ||= {};
+        const currentSources = hadUserGrant
+          ? previousUserGrant
+          : previousIdentityGrant;
+        const nextSources = [...new Set([...currentSources, ...MEDIA_PERMISSION_SOURCES[request.permission]])];
+        room.mediaGrantsByUserId[req.user.id] = nextSources;
+        const publishPolicy = getRoomPublishPolicy(room, req.user);
+        await roomService.updateParticipant(room.livekitRoomName, request.targetIdentity, {
+          permission: {
+            ...publishPolicy,
+            canSubscribe: true,
+            canPublishData: true,
+          },
+        });
+        room.mediaGrantsByIdentity[request.targetIdentity] = nextSources;
+        request.status = 'accepted';
+      } else {
+        request.status = 'declined';
       }
-      room.mediaGrantsByIdentity ||= {};
-      room.mediaGrantsByUserId ||= {};
-      const currentSources = Array.isArray(room.mediaGrantsByUserId[req.user.id])
-        ? room.mediaGrantsByUserId[req.user.id]
-        : (Array.isArray(room.mediaGrantsByIdentity[request.targetIdentity])
-          ? room.mediaGrantsByIdentity[request.targetIdentity]
-          : []);
-      const nextSources = [...new Set([...currentSources, ...MEDIA_PERMISSION_SOURCES[request.permission]])];
-      room.mediaGrantsByUserId[req.user.id] = nextSources;
-      const publishPolicy = getRoomPublishPolicy(room, req.user);
-      await roomService.updateParticipant(room.livekitRoomName, request.targetIdentity, {
-        permission: {
-          ...publishPolicy,
-          canSubscribe: true,
-          canPublishData: true,
-        },
-      });
-      room.mediaGrantsByIdentity[request.targetIdentity] = nextSources;
-      request.status = 'accepted';
-    } else {
-      request.status = 'declined';
+
+      request.respondedAt = new Date().toISOString();
+      await persistStore();
+    } catch (error) {
+      if (hadUserGrant) room.mediaGrantsByUserId[req.user.id] = previousUserGrant;
+      else if (room.mediaGrantsByUserId) delete room.mediaGrantsByUserId[req.user.id];
+      if (hadIdentityGrant) room.mediaGrantsByIdentity[request.targetIdentity] = previousIdentityGrant;
+      else if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[request.targetIdentity];
+      request.status = previousStatus;
+      request.respondedAt = previousRespondedAt;
+
+      if (accepted && participant) {
+        await roomService.updateParticipant(room.livekitRoomName, request.targetIdentity, {
+          permission: {
+            ...getRoomPublishPolicy(room, req.user),
+            canSubscribe: true,
+            canPublishData: true,
+          },
+        }).catch(() => {});
+      }
+      throw error;
     }
-    request.respondedAt = new Date().toISOString();
-    await persistStore();
+
     res.json({ id: request.id, status: request.status, permission: request.permission });
   }));
 
