@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { LiveKitRoom, VideoConference } from '@livekit/components-react';
@@ -182,10 +182,10 @@ function Meeting({ user }: { user: User }) {
     }
   }
 
-  function handleConnectionFailure(message: string) {
+  function handleConnectionFailure(message: string, relayConfigured: boolean) {
     setConnectionState('disconnected');
     setConnectionError(message);
-    if (details.relayConfigured && !relayFallbackTried.current) {
+    if (relayConfigured && !relayFallbackTried.current) {
       relayFallbackTried.current = true;
       setForceRelayOnly(true);
       setConnectionState('connecting');
@@ -215,8 +215,8 @@ function Meeting({ user }: { user: User }) {
           },
         } : undefined}
         onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
-        onError={(cause) => handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.')}
-        onDisconnected={(reason) => handleConnectionFailure(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.')}
+        onError={(cause) => handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.', details.relayConfigured)}
+        onDisconnected={(reason) => handleConnectionFailure(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.', details.relayConfigured)}
       >
         <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
           <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}>
@@ -227,7 +227,7 @@ function Meeting({ user }: { user: User }) {
     </div>
     {connectionState !== 'connected' && <div className="meeting-connection-banner">
       <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{forceRelayOnly ? ' · حالت سازگاری شبکه (TURN/TLS) فعال است.' : !details.relayConfigured ? ' · مسیر جایگزین TURN هنوز پیکربندی نشده است.' : ''}</span></div>
-      {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={retryConnection} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
+      {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={() => retryConnection()} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
     </div>}
   </main>;
 }
