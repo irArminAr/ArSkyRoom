@@ -124,7 +124,7 @@ function Dashboard({ user, onSignOut }: { user: User; onSignOut: () => void }) {
 
 function Meeting({ user }: { user: User }) {
   const { code = '' } = useParams();
-  const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room } | null>(null);
+  const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room; iceServers: RTCIceServer[]; relayConfigured: boolean } | null>(null);
   const [error, setError] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
@@ -138,7 +138,11 @@ function Meeting({ user }: { user: User }) {
       `/api/rooms/${encodeURIComponent(code)}/token`,
       { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
     );
-    return { ...result, room };
+    const relay = await api<{ configured: boolean; iceServers: RTCIceServer[] }>(
+      `/api/rooms/${encodeURIComponent(code)}/ice-servers`,
+      { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
+    );
+    return { ...result, room, iceServers: relay.iceServers || [], relayConfigured: relay.configured === true };
   }
 
   useEffect(() => {
@@ -189,6 +193,7 @@ function Meeting({ user }: { user: User }) {
         token={details.token}
         serverUrl={details.serverUrl}
         connect
+        connectOptions={details.iceServers.length > 0 ? { rtcConfig: { iceServers: details.iceServers } } : undefined}
         onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
         onError={(cause) => { setConnectionState('disconnected'); setConnectionError(cause.message || 'اتصال به سرور تماس برقرار نشد.'); }}
         onDisconnected={(reason) => {
@@ -204,7 +209,7 @@ function Meeting({ user }: { user: User }) {
       </LiveKitRoom>
     </div>
     {connectionState !== 'connected' && <div className="meeting-connection-banner">
-      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}</span></div>
+      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{!details.relayConfigured ? ' · مسیر جایگزین TURN هنوز پیکربندی نشده است.' : ''}</span></div>
       {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={retryConnection} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
     </div>}
   </main>;

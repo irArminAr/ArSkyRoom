@@ -13,6 +13,7 @@ import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
 import { getRoomRole } from './permissions.js';
 import { createRegistrationQueue, normalizeUsername } from './registration.js';
+import { createCloudflareIceServers } from './turn.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -228,6 +229,30 @@ app.post('/api/auth/login', asyncRoute(async (req, res) => {
 }));
 
 app.get('/api/me', auth(), (req, res) => res.json({ user: safeUser(req.user) }));
+
+
+app.post('/api/rooms/:code/ice-servers', auth(), asyncRoute(async (req, res) => {
+  const requestedAddress = normalizeRoomAddress(req.params.code);
+  const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
+  if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
+  if ((room.bannedUserIds || []).includes(req.user.id)) {
+    return res.status(403).json({ error: 'دسترسی شما به این جلسه توسط مالک مسدود شده است.' });
+  }
+  const inviteCode = normalizeRoomAddress(req.body?.inviteCode || '');
+  if (room.visibility === 'private' && room.ownerId !== req.user.id &&
+      inviteCode !== normalizeRoomAddress(room.address || room.code)) {
+    return res.status(403).json({ error: 'برای دریافت تنظیمات اتصال این جلسه به لینک دعوت نیاز دارید.' });
+  }
+
+  try {
+    const result = await createCloudflareIceServers();
+    res.set('Cache-Control', 'no-store');
+    res.json(result);
+  } catch (error) {
+    console.warn('Cloudflare TURN credentials could not be generated:', error.message);
+    res.status(503).json({ error: 'مسیر جایگزین اتصال رسانه موقتاً در دسترس نیست. دوباره تلاش کنید.' });
+  }
+}));
 
 app.get('/api/rooms', auth(), asyncRoute(async (req, res) => {
   await removeInactiveRooms();
