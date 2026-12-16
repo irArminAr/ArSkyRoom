@@ -1,0 +1,527 @@
+import path from 'node:path';
+import { createReadStream } from 'node:fs';
+import { mkdir, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import multer from 'multer';
+import {
+  EgressClient,
+  EncodedFileOutput,
+  S3Upload,
+  WebhookReceiver,
+} from 'livekit-server-sdk';
+import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+
+const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+const PRESENTATION_DIR = path.join(DATA_DIR, 'presentations');
+const LIVEKIT_URL = process.env.LIVEKIT_URL || 'ws://localhost:7880';
+const LIVEKIT_HTTP_URL = LIVEKIT_URL.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:');
+const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || '';
+const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || '';
+
+const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
+const MAX_WHITEBOARD_STROKES = 500;
+const MAX_WHITEBOARD_POINTS = 300;
+
+function normalizeAddress(value) {
+  return String(value || '').normalize('NFC').trim().toLocaleLowerCase('fa-IR');
+}
+
+function safeFileName(value) {
+  return String(value || 'recording')
+    .normalize('NFKC')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 100) || 'recording';
+}
+
+function roomFor(store, code) {
+  const wanted = normalizeAddress(code);
+  return store.rooms.find((room) =>
+    normalizeAddress(room.address || room.code) === wanted
+  );
+}
+
+function isRoomOwner(room, user) {
+  return Boolean(room && user && (room.ownerId === user.id || user.role === 'admin'));
+}
+
+function metadataFor(eventParticipant) {
+  try {
+    const value = JSON.parse(eventParticipant?.metadata || '{}');
+    return value && typeof value === 'object' ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function toIsoTimestamp(value) {
+  const numeric = Number(value);
+  if (Number.isFinite(numeric) && numeric > 0) return new Date(numeric * 1000).toISOString();
+  return new Date().toISOString();
+}
+
+function safeRecording(recording) {
+  return {
+    id: recording.id,
+    title: recording.title,
+    status: recording.status,
+    createdAt: recording.createdAt,
+    startedAt: recording.startedAt || null,
+    endedAt: recording.endedAt || null,
+    durationMs: recording.durationMs || null,
+    fileSize: recording.fileSize || null,
+    mimeType: 'video/mp4',
+    error: recording.error || null,
+  };
+}
+
+function sanitizeStroke(input, username) {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.points)) {
+    throw new Error('قلم معتبر نیست.');
+  }
+  const points = input.points.slice(0, MAX_WHITEBOARD_POINTS).map((point) => ({
+    x: Math.max(0, Math.min(1, Number(point?.x) || 0)),
+    y: Math.max(0, Math.min(1, Number(point?.y) || 0)),
+  }));
+  if (!points.length) throw new Error('قلم نقطه‌ای برای نمایش ندارد.');
+  const rawColor = String(input.color || '#4338ca');
+  const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#4338ca';
+  const width = Math.max(1, Math.min(24, Number(input.width) || 3));
+  return {
+    id: randomUUID(),
+    color,
+    width,
+    tool: input.tool === 'eraser' ? 'eraser' : 'pen',
+    points,
+    username: String(username || 'کاربر').slice(0, 24),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function getS3Config() {
+  const accessKeyId = process.env.EGRESS_S3_ACCESS_KEY;
+  const secretAccessKey = process.env.EGRESS_S3_SECRET;
+  const bucket = process.env.EGRESS_S3_BUCKET;
+  const endpoint = process.env.EGRESS_S3_ENDPOINT;
+  const region = process.env.EGRESS_S3_REGION || 'us-east-1';
+  if (!accessKeyId || !secretAccessKey || !bucket || !endpoint) {
+    const error = new Error('ذخیره‌سازی ضبط‌ها هنوز کامل پیکربندی نشده است.');
+    error.status = 503;
+    throw error;
+  }
+  return { accessKeyId, secretAccessKey, bucket, endpoint, region };
+}
+
+function createS3Client(config) {
+  return new S3Client({
+    region: config.region,
+    endpoint: config.endpoint,
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: config.accessKeyId,
+      secretAccessKey: config.secretAccessKey,
+    },
+  });
+}
+
+export function registerMeetingFeatureRoutes(app, {
+  express,
+  store,
+  persistStore,
+  auth,
+  asyncRoute,
+}) {
+  store.attendance ||= [];
+  store.recordings ||= [];
+  store.webhookEvents ||= [];
+
+  const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+  const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_PRESENTATION_BYTES, files: 1 },
+    fileFilter: (_req, file, callback) => {
+      const extension = path.extname(file.originalname || '').toLowerCase();
+      const allowed =
+        (extension === '.pdf' && file.mimetype === 'application/pdf') ||
+        (extension === '.pptx' && file.mimetype === 'application/vnd.openxmlformats-officedocument.presentationml.presentation');
+      callback(allowed ? null : new Error('فقط فایل PDF یا PowerPoint با پسوند PPTX پذیرفته می‌شود.'), allowed);
+    },
+  });
+
+  function uploadOne(req, res, next) {
+    upload.single('file')(req, res, (error) => {
+      if (!error) return next();
+      if (error.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'حجم فایل ارائه حداکثر ۶۰ مگابایت است.' });
+      }
+      return res.status(400).json({ error: error.message || 'فایل قابل بارگذاری نیست.' });
+    });
+  }
+
+  // This route uses the raw webhook body. LiveKit signs the event; never trust unsigned JSON.
+  app.post('/api/livekit/webhook',
+    express.raw({ type: 'application/webhook+json', limit: '1mb' }),
+    asyncRoute(async (req, res) => {
+      if (!Buffer.isBuffer(req.body)) {
+        return res.status(400).json({ error: 'محتوای خام webhook دریافت نشد.' });
+      }
+      const event = await webhookReceiver.receive(
+        req.body.toString('utf8'),
+        req.get('Authorization')
+      );
+      if (!event?.id || !event?.event) {
+        return res.status(400).json({ error: 'رویداد LiveKit معتبر نیست.' });
+      }
+      if (store.webhookEvents.includes(event.id)) {
+        return res.json({ received: true, duplicate: true });
+      }
+      store.webhookEvents.push(event.id);
+      if (store.webhookEvents.length > 5000) store.webhookEvents.splice(0, store.webhookEvents.length - 5000);
+
+      const roomName = event.room?.name || event.egressInfo?.roomName;
+      const room = store.rooms.find((entry) => entry.livekitRoomName === roomName);
+      if (room) {
+        const eventTime = toIsoTimestamp(event.createdAt);
+        room.lastActivityAt = eventTime;
+
+        if (event.event === 'participant_joined') {
+          const participant = event.participant || {};
+          const participantMetadata = metadataFor(participant);
+          const sid = participant.sid || participant.identity || randomUUID();
+          const exists = store.attendance.some((entry) => entry.roomId === room.id && entry.participantSid === sid && !entry.leftAt);
+          if (!exists) {
+            store.attendance.push({
+              id: randomUUID(),
+              roomId: room.id,
+              participantSid: sid,
+              identity: participant.identity || sid,
+              userId: participantMetadata.userId || null,
+              username: participantMetadata.username || participant.name || participant.identity || 'مهمان',
+              joinedAt: eventTime,
+              leftAt: null,
+              durationSeconds: null,
+            });
+          }
+        }
+
+        if (event.event === 'participant_left' || event.event === 'participant_connection_aborted') {
+          const participant = event.participant || {};
+          const sid = participant.sid || '';
+          const identity = participant.identity || '';
+          const activeEntry = [...store.attendance].reverse().find((entry) =>
+            entry.roomId === room.id &&
+            !entry.leftAt &&
+            ((sid && entry.participantSid === sid) || (!sid && identity && entry.identity === identity))
+          );
+          if (activeEntry) {
+            activeEntry.leftAt = eventTime;
+            activeEntry.durationSeconds = Math.max(0, Math.round((Date.parse(eventTime) - Date.parse(activeEntry.joinedAt)) / 1000));
+          }
+        }
+
+        if (event.event.startsWith('egress_') && event.egressInfo) {
+          const info = event.egressInfo;
+          const recording = store.recordings.find((entry) => entry.egressId === info.egressId);
+          if (recording) {
+            if (event.event === 'egress_started') {
+              recording.status = 'recording';
+              recording.startedAt ||= eventTime;
+            }
+            if (event.event === 'egress_updated') {
+              recording.status = 'recording';
+            }
+            if (event.event === 'egress_ended') {
+              recording.endedAt = eventTime;
+              recording.durationMs = Number(info.duration || 0) / 1000000 || null;
+              const result = Array.isArray(info.fileResults) ? info.fileResults[0] : null;
+              recording.fileSize = Number(result?.size || 0) || null;
+              recording.status = info.error ? 'failed' : 'complete';
+              recording.error = info.error || null;
+            }
+          }
+        }
+        await persistStore();
+      } else {
+        await persistStore();
+      }
+      res.json({ received: true });
+    })
+  );
+
+  app.get('/api/rooms/:code/whiteboard', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    res.json({ strokes: Array.isArray(room.whiteboardStrokes) ? room.whiteboardStrokes : [] });
+  });
+
+  app.post('/api/rooms/:code/whiteboard/strokes', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    try {
+      const stroke = sanitizeStroke(req.body?.stroke, req.user.username);
+      room.whiteboardStrokes ||= [];
+      room.whiteboardStrokes.push(stroke);
+      if (room.whiteboardStrokes.length > MAX_WHITEBOARD_STROKES) {
+        room.whiteboardStrokes.splice(0, room.whiteboardStrokes.length - MAX_WHITEBOARD_STROKES);
+      }
+      await persistStore();
+      res.status(201).json({ stroke });
+    } catch (error) {
+      res.status(400).json({ error: error.message || 'قلم قابل ذخیره نیست.' });
+    }
+  }));
+
+  app.delete('/api/rooms/:code/whiteboard', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند تخته را پاک کند.' });
+    room.whiteboardStrokes = [];
+    room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
+    await persistStore();
+    res.json({ cleared: true, revision: room.whiteboardRevision });
+  }));
+
+  app.get('/api/rooms/:code/presentations', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    res.json({
+      presentations: (room.presentations || []).map(({ storageName, ...item }) => item),
+      activePresentationId: room.activePresentationId || null,
+      activePresentationPage: Number(room.activePresentationPage || 0),
+    });
+  });
+
+  app.post('/api/rooms/:code/presentations', auth(), uploadOne, asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند فایل ارائه بارگذاری کند.' });
+    if (!req.file) return res.status(400).json({ error: 'فایلی انتخاب نشده است.' });
+
+    const extension = path.extname(req.file.originalname || '').toLowerCase();
+    const isPdf = extension === '.pdf' && req.file.buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+    const isPptx = extension === '.pptx' && req.file.buffer.subarray(0, 2).toString('ascii') === 'PK';
+    if (!isPdf && !isPptx) return res.status(400).json({ error: 'ساختار فایل با پسوند آن مطابقت ندارد.' });
+
+    const id = randomUUID();
+    const roomDirectory = path.join(PRESENTATION_DIR, room.id);
+    await mkdir(roomDirectory, { recursive: true });
+    const storageName = `${id}${extension}`;
+    await import('node:fs/promises').then(({ writeFile }) =>
+      writeFile(path.join(roomDirectory, storageName), req.file.buffer, { flag: 'wx' })
+    );
+    const presentation = {
+      id,
+      name: path.basename(req.file.originalname).slice(0, 140),
+      type: isPdf ? 'pdf' : 'pptx',
+      mimeType: isPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      size: req.file.size,
+      createdAt: new Date().toISOString(),
+      createdBy: req.user.username,
+      storageName,
+    };
+    room.presentations ||= [];
+    room.presentations.push(presentation);
+    await persistStore();
+    res.status(201).json({ presentation: { ...presentation, storageName: undefined } });
+  }));
+
+  app.get('/api/rooms/:code/presentations/:id/file', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    const presentation = (room.presentations || []).find((item) => item.id === req.params.id);
+    if (!presentation) return res.status(404).json({ error: 'فایل ارائه پیدا نشد.' });
+    const fullPath = path.join(PRESENTATION_DIR, room.id, presentation.storageName);
+    res.setHeader('Content-Type', presentation.mimeType);
+    res.setHeader('Content-Length', String(presentation.size));
+    res.setHeader('Content-Disposition', `inline; filename="presentation.${presentation.type}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const stream = createReadStream(fullPath);
+    stream.on('error', (error) => {
+      if (!res.headersSent) res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: 'خواندن فایل ارائه ممکن نشد.' });
+      else res.destroy(error);
+    });
+    stream.pipe(res);
+  });
+
+  app.post('/api/rooms/:code/presentations/:id/activate', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند ارائه را تغییر دهد.' });
+    const id = req.params.id === 'none' ? null : req.params.id;
+    if (id && !(room.presentations || []).some((item) => item.id === id)) {
+      return res.status(404).json({ error: 'فایل ارائه پیدا نشد.' });
+    }
+    room.activePresentationId = id;
+    room.activePresentationPage = 0;
+    await persistStore();
+    res.json({ activePresentationId: id, activePresentationPage: 0 });
+  }));
+
+  app.post('/api/rooms/:code/presentations/page', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند صفحه ارائه را تغییر دهد.' });
+    if (!room.activePresentationId) return res.status(409).json({ error: 'ارائه فعالی انتخاب نشده است.' });
+    const page = Math.max(0, Math.min(2000, Math.trunc(Number(req.body?.page) || 0)));
+    room.activePresentationPage = page;
+    await persistStore();
+    res.json({ page });
+  }));
+
+  app.delete('/api/rooms/:code/presentations/:id', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند فایل ارائه را حذف کند.' });
+    const index = (room.presentations || []).findIndex((item) => item.id === req.params.id);
+    if (index < 0) return res.status(404).json({ error: 'فایل ارائه پیدا نشد.' });
+    const [presentation] = room.presentations.splice(index, 1);
+    if (room.activePresentationId === presentation.id) {
+      room.activePresentationId = null;
+      room.activePresentationPage = 0;
+    }
+    await persistStore();
+    await unlink(path.join(PRESENTATION_DIR, room.id, presentation.storageName)).catch(() => {});
+    res.json({ deleted: true });
+  }));
+
+  app.get('/api/rooms/:code/attendance', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'گزارش حضور فقط برای میزبان در دسترس است.' });
+    const now = Date.now();
+    const entries = store.attendance.filter((entry) => entry.roomId === room.id);
+    const grouped = new Map();
+    for (const entry of entries) {
+      const key = entry.userId || entry.identity;
+      const duration = entry.leftAt
+        ? Math.max(0, Math.floor((Date.parse(entry.leftAt) - Date.parse(entry.joinedAt)) / 1000))
+        : Math.max(0, Math.floor((now - Date.parse(entry.joinedAt)) / 1000));
+      const item = grouped.get(key) || {
+        userId: entry.userId,
+        identity: entry.identity,
+        username: entry.username,
+        joins: 0,
+        totalSeconds: 0,
+        firstJoinedAt: entry.joinedAt,
+        lastLeftAt: null,
+        currentlyConnected: false,
+      };
+      item.joins += 1;
+      item.totalSeconds += duration;
+      if (Date.parse(entry.joinedAt) < Date.parse(item.firstJoinedAt)) item.firstJoinedAt = entry.joinedAt;
+      if (!entry.leftAt) item.currentlyConnected = true;
+      else if (!item.lastLeftAt || Date.parse(entry.leftAt) > Date.parse(item.lastLeftAt)) item.lastLeftAt = entry.leftAt;
+      grouped.set(key, item);
+    }
+    const participants = [...grouped.values()].sort((a, b) => Date.parse(a.firstJoinedAt) - Date.parse(b.firstJoinedAt));
+    res.json({
+      room: { id: room.id, title: room.title, address: room.address || room.code },
+      summary: {
+        uniqueParticipants: participants.length,
+        totalConnections: entries.length,
+        totalParticipantMinutes: Math.round(participants.reduce((sum, item) => sum + item.totalSeconds, 0) / 60),
+        activeParticipants: participants.filter((item) => item.currentlyConnected).length,
+      },
+      participants,
+    });
+  });
+
+  app.get('/api/rooms/:code/recordings', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'مدیریت ضبط فقط برای میزبان در دسترس است.' });
+    const recordings = store.recordings
+      .filter((entry) => entry.roomId === room.id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(safeRecording);
+    res.json({ recordings });
+  });
+
+  app.post('/api/rooms/:code/recordings/start', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند ضبط را آغاز کند.' });
+    const existing = store.recordings.find((entry) =>
+      entry.roomId === room.id && ['starting', 'recording'].includes(entry.status)
+    );
+    if (existing) return res.status(409).json({ error: 'در حال حاضر ضبط این جلسه فعال است.', recording: safeRecording(existing) });
+
+    const config = getS3Config();
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `${room.id}/${stamp}-${safeFileName(room.address || room.code)}.mp4`;
+    const fileOutput = new EncodedFileOutput({
+      filepath: filename,
+      output: {
+        case: 's3',
+        value: new S3Upload({
+          accessKey: config.accessKeyId,
+          secret: config.secretAccessKey,
+          bucket: config.bucket,
+          endpoint: config.endpoint,
+          region: config.region,
+          forcePathStyle: true,
+        }),
+      },
+    });
+    const egressInfo = await egressClient.startRoomCompositeEgress(
+      room.livekitRoomName,
+      { file: fileOutput },
+      { layout: 'grid' }
+    );
+    const recording = {
+      id: randomUUID(),
+      egressId: egressInfo.egressId,
+      roomId: room.id,
+      title: `ضبط ${room.title}`,
+      storageKey: filename,
+      status: 'starting',
+      createdAt: new Date().toISOString(),
+      startedAt: null,
+      endedAt: null,
+      createdBy: req.user.id,
+      error: null,
+    };
+    store.recordings.push(recording);
+    await persistStore();
+    res.status(201).json({ recording: safeRecording(recording) });
+  }));
+
+  app.post('/api/rooms/:code/recordings/:id/stop', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند ضبط را متوقف کند.' });
+    const recording = store.recordings.find((entry) => entry.id === req.params.id && entry.roomId === room.id);
+    if (!recording) return res.status(404).json({ error: 'ضبط موردنظر پیدا نشد.' });
+    if (!recording.egressId || !['starting', 'recording'].includes(recording.status)) {
+      return res.status(409).json({ error: 'این ضبط در حال اجرا نیست.' });
+    }
+    await egressClient.stopEgress(recording.egressId);
+    recording.status = 'stopping';
+    await persistStore();
+    res.json({ recording: safeRecording(recording) });
+  }));
+
+  app.get('/api/rooms/:code/recordings/:id/download', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'دانلود ضبط فقط برای میزبان در دسترس است.' });
+    const recording = store.recordings.find((entry) =>
+      entry.id === req.params.id && entry.roomId === room.id
+    );
+    if (!recording) return res.status(404).json({ error: 'ضبط موردنظر پیدا نشد.' });
+    if (recording.status !== 'complete') return res.status(409).json({ error: 'فایل ضبط هنوز آماده دانلود نیست.' });
+    const config = getS3Config();
+    const s3 = createS3Client(config);
+    const url = await getSignedUrl(s3, new GetObjectCommand({
+      Bucket: config.bucket,
+      Key: recording.storageKey,
+      ResponseContentType: 'video/mp4',
+      ResponseContentDisposition: `attachment; filename="${safeFileName(recording.title)}.mp4"`,
+    }), { expiresIn: 15 * 60 });
+    res.json({ url, expiresIn: 900 });
+  }));
+}
