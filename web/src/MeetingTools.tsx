@@ -607,6 +607,7 @@ export function MeetingWorkspace({
   const code = meetingRoom.address || meetingRoom.code;
   const [activeTool, setActiveTool] = useState<ToolName>(null);
   const [localRole, setLocalRole] = useState<'owner' | 'admin' | 'default'>(role);
+  const [allowedMediaSources, setAllowedMediaSources] = useState<number[]>(role === 'default' ? [] : [1, 2, 3, 4]);
   const [requests, setRequests] = useState<PermissionRequestState>({ incoming: [], outgoing: [] });
   const [permissionMessage, setPermissionMessage] = useState('');
   const [permissionError, setPermissionError] = useState('');
@@ -649,6 +650,24 @@ export function MeetingWorkspace({
 
   const isOwner = localRole === 'owner' || meetingRoom.ownerId === user.id;
   const isModerator = isOwner || localRole === 'admin';
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<{ role: 'owner' | 'admin' | 'default'; canPublish: boolean; canPublishSources: number[] }>(`/api/rooms/${encodeURIComponent(code)}/media-state`);
+        if (!alive) return;
+        setAllowedMediaSources(result.canPublishSources || []);
+        if (result.role !== localRole) setLocalRole(result.role);
+        setPermissionError('');
+      } catch (error) {
+        if (alive && error instanceof Error) setPermissionError(error.message);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 1800);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code, localRole]);
 
   const refreshBans = useCallback(async () => {
     if (!isOwner) return;
@@ -705,13 +724,9 @@ export function MeetingWorkspace({
       setPermissionError(error instanceof Error ? error.message : 'عملیات مدیریت شرکت‌کننده انجام نشد.');
     }
   }
-  const hasAcceptedPermission = (permission: PermissionKind) => requests.incoming.some((request) =>
-    request.permission === permission &&
-    request.status === 'accepted'
-  );
-  const canUseMicrophone = isModerator || hasAcceptedPermission('microphone');
-  const canUseCamera = isModerator || hasAcceptedPermission('camera');
-  const canUseScreenShare = isModerator || hasAcceptedPermission('screen');
+  const canUseMicrophone = allowedMediaSources.includes(2);
+  const canUseCamera = allowedMediaSources.includes(1);
+  const canUseScreenShare = allowedMediaSources.includes(3) || allowedMediaSources.includes(4);
   const participants = useMemo(() => liveParticipants
     .filter(participant => participant.identity !== room.localParticipant.identity)
     .map(participant => {

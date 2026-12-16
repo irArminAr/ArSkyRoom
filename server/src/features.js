@@ -193,6 +193,28 @@ export function registerMeetingFeatureRoutes(app, {
     return true;
   }
 
+
+  app.get('/api/rooms/:code/media-state', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if ((room.bannedUserIds || []).includes(req.user.id)) {
+      return res.status(403).json({ error: 'دسترسی شما به رسانه‌های این جلسه مسدود شده است.' });
+    }
+    const role = getRoomRole(room, req.user);
+    if (role === 'default') {
+      const participants = await roomService.listParticipants(room.livekitRoomName);
+      const isConnected = participants.some((participant) => metadataFor(participant).userId === req.user.id);
+      if (!isConnected) return res.status(403).json({ error: 'برای دریافت مجوز رسانه باید به جلسه متصل باشید.' });
+    }
+    const policy = getRoomPublishPolicy(room, req.user);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      role,
+      canPublishSources: policy.canPublishSources,
+      canPublish: policy.canPublish,
+    });
+  }));
+
   app.get('/api/rooms/:code/messages', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
