@@ -569,11 +569,13 @@ export function MeetingWorkspace({
   room: meetingRoom,
   role,
   onClose,
+  onBeforeLeave,
 }: {
   user: User;
   room: Room;
   role: 'owner' | 'admin' | 'default';
   onClose: () => void;
+  onBeforeLeave: () => void;
 }) {
   const room = useRoomContext();
   const liveParticipants = useParticipants();
@@ -781,6 +783,7 @@ export function MeetingWorkspace({
   }
 
   async function leaveMeeting() {
+    onBeforeLeave();
     try { await room.disconnect(); } finally { onClose(); }
   }
 

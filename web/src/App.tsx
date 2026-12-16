@@ -132,7 +132,13 @@ function Meeting({ user }: { user: User }) {
   const [retrying, setRetrying] = useState(false);
   const [forceRelayOnly, setForceRelayOnly] = useState(false);
   const relayFallbackTried = useRef(false);
+  const expectedDisconnect = useRef(false);
   const nav = useNavigate();
+
+  function exitMeeting() {
+    expectedDisconnect.current = true;
+    nav('/dashboard');
+  }
 
   async function fetchMeetingDetails() {
     const { room } = await api<{ room: Room }>(`/api/rooms/${encodeURIComponent(code)}`);
@@ -166,6 +172,7 @@ function Meeting({ user }: { user: User }) {
 
   async function retryConnection(useRelay = forceRelayOnly) {
     if (retrying) return;
+    expectedDisconnect.current = false;
     if (useRelay) setForceRelayOnly(true);
     setRetrying(true);
     setConnectionError('');
@@ -200,7 +207,7 @@ function Meeting({ user }: { user: User }) {
     <header>
       <Brand/>
       <div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username} · نقش: {details.role === 'owner' ? 'مالک' : details.role === 'admin' ? 'مدیر جلسه' : 'پیش‌فرض'}</small></div>
-      <button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button>
+      <button className="btn btn-danger" onClick={exitMeeting}><DoorOpen size={16}/> خروج از جلسه</button>
     </header>
     <div className="livekit-wrap">
       <LiveKitRoom
@@ -215,11 +222,19 @@ function Meeting({ user }: { user: User }) {
           },
         } : undefined}
         onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
-        onError={(cause) => handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.', details.relayConfigured)}
-        onDisconnected={(reason) => handleConnectionFailure(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.', details.relayConfigured)}
+        onError={(cause) => {
+          if (!expectedDisconnect.current) {
+            handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.', details.relayConfigured);
+          }
+        }}
+        onDisconnected={(reason) => {
+          if (expectedDisconnect.current) return;
+          setConnectionState('disconnected');
+          setConnectionError(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد. برای ورود دوباره تلاش کنید.');
+        }}
       >
         <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
-          <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')} />
+          <MeetingWorkspace user={user} room={details.room} role={details.role} onBeforeLeave={() => { expectedDisconnect.current = true; }} onClose={exitMeeting} />
         </Suspense>
       </LiveKitRoom>
     </div>
