@@ -319,6 +319,16 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
   if (nextRole === 'admin') admins.add(target.id);
   else admins.delete(target.id);
   room.adminUserIds = [...admins];
+  const liveParticipants = await roomService.listParticipants(room.livekitRoomName);
+  for (const participant of liveParticipants) {
+    let metadata = {};
+    try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
+    if (metadata.userId !== target.id) continue;
+    await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
+      metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole }),
+      permission: { canPublish: nextRole === 'admin', canSubscribe: true, canPublishData: true },
+    });
+  }
   await persistStore();
   res.json({ userId: target.id, role: nextRole });
 }));
