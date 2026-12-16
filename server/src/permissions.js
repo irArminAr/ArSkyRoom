@@ -1,0 +1,52 @@
+export const ROOM_ROLE_CAPABILITIES = Object.freeze({
+  owner: Object.freeze({
+    canPublishMedia: true,
+    canRequestMedia: true,
+    canEditWhiteboard: true,
+    canAssignAdmins: true,
+    canManagePresentations: true,
+    canRecord: true,
+    canViewAttendance: true,
+    canCloseRoom: true,
+  }),
+  admin: Object.freeze({
+    canPublishMedia: true,
+    canRequestMedia: true,
+    canEditWhiteboard: true,
+    canAssignAdmins: false,
+    canManagePresentations: false,
+    canRecord: false,
+    canViewAttendance: false,
+    canCloseRoom: false,
+  }),
+  default: Object.freeze({
+    canPublishMedia: false,
+    canRequestMedia: false,
+    canEditWhiteboard: false,
+    canAssignAdmins: false,
+    canManagePresentations: false,
+    canRecord: false,
+    canViewAttendance: false,
+    canCloseRoom: false,
+  }),
+});
+
+export function getRoomRole(room, user) {
+  if (!room || !user?.id) return 'default';
+  if (room.ownerId === user.id) return 'owner';
+  if (Array.isArray(room.adminUserIds) && room.adminUserIds.includes(user.id)) return 'admin';
+  return 'default';
+}
+
+export function roomRoleCapabilities(role) {
+  return ROOM_ROLE_CAPABILITIES[role] || ROOM_ROLE_CAPABILITIES.default;
+}
+
+export function isRoomModerator(room, user) {
+  const role = getRoomRole(room, user);
+  return role === 'owner' || role === 'admin';
+}
+
+export function isRoomOwner(room, user) {
+  return getRoomRole(room, user) === 'owner';
+}

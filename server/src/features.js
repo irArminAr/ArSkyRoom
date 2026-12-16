@@ -17,6 +17,7 @@ import {
 } from 'livekit-server-sdk';
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { getRoomRole, isRoomModerator, isRoomOwner } from './permissions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '../data'));
@@ -74,18 +75,6 @@ function roomFor(store, code) {
   return store.rooms.find((room) =>
     normalizeAddress(room.address || room.code) === wanted
   );
-}
-
-function isRoomOwner(room, user) {
-  return Boolean(room && user && room.ownerId === user.id);
-}
-
-function isRoomAdmin(room, user) {
-  return Boolean(room && user && (
-    room.ownerId === user.id ||
-    user.role === 'admin' ||
-    (room.adminUserIds || []).includes(user.id)
-  ));
 }
 
 const MEDIA_PERMISSION_SOURCES = {
@@ -236,7 +225,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.post('/api/rooms/:code/permission-requests', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
-    if (!isRoomAdmin(room, req.user)) {
+    if (!isRoomModerator(room, req.user)) {
       return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند درخواست دسترسی بفرستد.' });
     }
     const targetIdentity = String(req.body?.targetIdentity || '').trim().slice(0, 120);
@@ -250,6 +239,11 @@ export function registerMeetingFeatureRoutes(app, {
     const targetMetadata = metadataFor(target);
     if (!targetMetadata.userId) return res.status(409).json({ error: 'هویت حساب این شرکت‌کننده تأیید نشد.' });
     if (targetMetadata.userId === req.user.id) return res.status(400).json({ error: 'نمی‌توانید برای خودتان درخواست بفرستید.' });
+    const targetUser = store.users.find((entry) => entry.id === targetMetadata.userId);
+    if (!targetUser) return res.status(409).json({ error: 'حساب این شرکت‌کننده دیگر معتبر نیست.' });
+    if (getRoomRole(room, targetUser) !== 'default') {
+      return res.status(409).json({ error: 'برای مالک یا مدیر جلسه نیازی به درخواست رسانه نیست.' });
+    }
 
     room.permissionRequests ||= [];
     const now = Date.now();
@@ -297,6 +291,20 @@ export function registerMeetingFeatureRoutes(app, {
     }
     if (request.status !== 'pending') {
       return res.status(409).json({ error: 'این درخواست قبلاً تعیین تکلیف شده است.' });
+    }
+    const requester = store.users.find((entry) => entry.id === request.requesterUserId);
+    if (!requester || !isRoomModerator(room, requester)) {
+      request.status = 'revoked';
+      request.respondedAt = new Date().toISOString();
+      await persistStore();
+      return res.status(403).json({ error: 'دسترسی درخواست‌کننده تغییر کرده است؛ این درخواست دیگر معتبر نیست.' });
+    }
+    const targetUser = store.users.find((entry) => entry.id === request.targetUserId);
+    if (!targetUser || getRoomRole(room, targetUser) !== 'default') {
+      request.status = 'revoked';
+      request.respondedAt = new Date().toISOString();
+      await persistStore();
+      return res.status(409).json({ error: 'نقش این شرکت‌کننده تغییر کرده و درخواست لغو شده است.' });
     }
     if (Date.parse(request.expiresAt) <= Date.now()) {
       request.status = 'expired';
@@ -466,7 +474,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.post('/api/rooms/:code/whiteboard/strokes', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
-    if (!isRoomAdmin(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه اجازه ویرایش تخته را دارد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه اجازه ویرایش تخته را دارد.' });
     try {
       const stroke = sanitizeStroke(req.body?.stroke, req.user.username);
       room.whiteboardStrokes ||= [];
@@ -484,7 +492,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.delete('/api/rooms/:code/whiteboard', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
-    if (!isRoomAdmin(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند تخته را پاک کند.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند تخته را پاک کند.' });
     room.whiteboardStrokes = [];
     room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
     await persistStore();

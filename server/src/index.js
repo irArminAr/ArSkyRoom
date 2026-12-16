@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
+import { getRoomRole } from './permissions.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -89,11 +90,6 @@ app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHe
 
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const safeUser = ({ id, username, role, createdAt }) => ({ id, username, role: role === 'admin' ? 'admin' : 'default', createdAt });
-function getMeetingRole(room, user) {
-  if (room.ownerId === user.id) return 'owner';
-  if (user.role === 'admin' || (room.adminUserIds || []).includes(user.id)) return 'admin';
-  return 'default';
-}
 const signToken = (user) => jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '7d', issuer: 'arskyroom' });
 
 function auth(required = true) {
@@ -295,7 +291,7 @@ app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
     await roomService.createRoom({ name: room.livekitRoomName, maxParticipants: room.maxParticipants });
   }
   const identity = `${req.user.id.slice(0, 8)}-${randomBytes(4).toString('hex')}`;
-  const meetingRole = getMeetingRole(room, req.user);
+  const meetingRole = getRoomRole(room, req.user);
   const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
     name: req.user.username,
@@ -314,22 +310,39 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
   if (room.ownerId !== req.user.id) return res.status(403).json({ error: 'فقط مالک جلسه می‌تواند مدیر تعیین کند.' });
   const target = store.users.find((entry) => entry.id === req.params.userId);
   if (!target) return res.status(404).json({ error: 'کاربر پیدا نشد.' });
-  if (target.id === room.ownerId || target.role === 'admin') return res.status(409).json({ error: 'نقش مالک یا مدیر سامانه از این بخش قابل تغییر نیست.' });
-  const nextRole = req.body?.role === 'admin' ? 'admin' : 'default';
+  if (target.id === room.ownerId) return res.status(409).json({ error: 'نقش مالک جلسه قابل تغییر نیست.' });
+  const nextRole = req.body?.role === 'admin' ? 'admin' : req.body?.role === 'default' ? 'default' : null;
+  if (!nextRole) return res.status(400).json({ error: 'نقش باید admin یا default باشد.' });
   const admins = new Set(room.adminUserIds || []);
   if (nextRole === 'admin') admins.add(target.id);
   else admins.delete(target.id);
   room.adminUserIds = [...admins];
   const liveParticipants = await roomService.listParticipants(room.livekitRoomName);
+  const changedAt = new Date().toISOString();
   for (const participant of liveParticipants) {
     let metadata = {};
     try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
     if (metadata.userId !== target.id) continue;
     await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
       metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole, accountRole: target.role }),
-      permission: { canPublish: nextRole === 'admin', canSubscribe: true, canPublishData: true },
+      permission: {
+        canPublish: nextRole === 'admin',
+        canPublishSources: nextRole === 'admin' ? undefined : [],
+        canSubscribe: true,
+        canPublishData: true,
+      },
     });
     if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
+  }
+  room.permissionRequests ||= [];
+  for (const request of room.permissionRequests) {
+    if (
+      (request.targetUserId === target.id || request.requesterUserId === target.id) &&
+      (request.status === 'pending' || request.status === 'accepted')
+    ) {
+      request.status = 'revoked';
+      request.respondedAt = changedAt;
+    }
   }
   await persistStore();
   res.json({ userId: target.id, role: nextRole });

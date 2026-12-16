@@ -12,9 +12,9 @@ import { api, apiBlob, Room, User } from './api';
 
 type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | 'participants' | null;
 type PermissionKind = 'microphone' | 'camera' | 'screen';
-type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired'; createdAt: string; expiresAt: string };
+type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked'; createdAt: string; expiresAt: string };
 type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: PermissionRequest[] };
-type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default'; accountRole: 'admin' | 'default' };
+type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default' };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
   id: string;
@@ -96,9 +96,22 @@ export function MeetingWorkspace({
       if (participant.identity !== room.localParticipant.identity) return;
       try {
         const metadata = JSON.parse(participant.metadata || '{}');
-        setLocalRole(metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default');
+        const nextRole = metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default';
+        setLocalRole(nextRole);
+        if (nextRole === 'default') {
+          void Promise.allSettled([
+            room.localParticipant.setMicrophoneEnabled(false),
+            room.localParticipant.setCameraEnabled(false),
+            room.localParticipant.setScreenShareEnabled(false),
+          ]);
+        }
       } catch {
         setLocalRole('default');
+        void Promise.allSettled([
+          room.localParticipant.setMicrophoneEnabled(false),
+          room.localParticipant.setCameraEnabled(false),
+          room.localParticipant.setScreenShareEnabled(false),
+        ]);
       }
     };
     room.on(RoomEvent.ParticipantMetadataChanged, onLocalMetadataChanged);
@@ -108,19 +121,25 @@ export function MeetingWorkspace({
 
   const isOwner = localRole === 'owner' || meetingRoom.ownerId === user.id;
   const isModerator = isOwner || localRole === 'admin';
+  const hasAcceptedPermission = (permission: PermissionKind) => requests.incoming.some((request) =>
+    request.permission === permission &&
+    request.status === 'accepted' &&
+    request.targetIdentity === room.localParticipant.identity
+  );
+  const canUseMicrophone = isModerator || hasAcceptedPermission('microphone');
+  const canUseCamera = isModerator || hasAcceptedPermission('camera');
+  const canUseScreenShare = isModerator || hasAcceptedPermission('screen');
   const participants = useMemo(() => liveParticipants
     .filter(participant => participant.identity !== room.localParticipant.identity)
     .map(participant => {
       let metadata: Record<string, unknown> = {};
       try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
       const participantRole = metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default';
-      const accountRole = metadata.accountRole === 'admin' ? 'admin' : 'default';
       return {
         identity: participant.identity,
         name: participant.name || String(metadata.username || participant.identity),
         userId: String(metadata.userId || ''),
         role: participantRole,
-        accountRole,
       } as RoomParticipant;
     }), [liveParticipants, room.localParticipant.identity]);
 
@@ -181,7 +200,7 @@ export function MeetingWorkspace({
         await room.localParticipant.setCameraEnabled(true);
         setPermissionMessage('درخواست پذیرفته شد و دوربین فعال شد.');
       } else if (accepted && request.permission === 'screen') {
-        setPermissionMessage('درخواست پذیرفته شد. برای انتخاب صفحه، روی دکمه «اشتراک صفحه» در نوار کنترل جلسه بزنید.');
+        setPermissionMessage('درخواست پذیرفته شد. حالا می‌توانید از دکمه اشتراک صفحه استفاده کنید؛ انتخاب پنجره یا صفحه همچنان با خود شماست.');
       } else {
         setPermissionMessage('درخواست رد شد؛ هیچ دسترسی‌ای فعال نشد.');
       }
@@ -272,7 +291,11 @@ function permissionLabel(permission: PermissionKind) {
 }
 
 function requestStatusLabel(status: PermissionRequest['status']) {
-  return status === 'pending' ? 'در انتظار پاسخ' : status === 'accepted' ? 'پذیرفته شد' : status === 'declined' ? 'رد شد' : 'منقضی شد';
+  return status === 'pending' ? 'در انتظار پاسخ'
+    : status === 'accepted' ? 'پذیرفته شد'
+    : status === 'declined' ? 'رد شد'
+    : status === 'revoked' ? 'لغو شد'
+    : 'منقضی شد';
 }
 
 function ParticipantsPane({
@@ -298,6 +321,7 @@ function ParticipantsPane({
   message: string;
   error: string;
 }) {
+  const [selectedIdentity, setSelectedIdentity] = useState('');
   const pendingIncoming = incoming.filter(request => request.status === 'pending');
   const recentOutgoing = outgoing.slice(0, 8);
   return <div className="tool-pane participants-pane">
@@ -314,18 +338,28 @@ function ParticipantsPane({
     </section>}
     <div className="tool-section-title"><b>افراد حاضر در جلسه</b><span>{participants.length} نفر دیگر</span></div>
     {participants.length === 0 ? <div className="empty small-empty">فعلاً شرکت‌کننده دیگری در جلسه نیست.</div> : <div className="room-participant-list">
-      {participants.map(person => <article className="room-participant" key={person.identity}>
-        <div className="room-participant-main">
-          <span className="room-participant-avatar">{person.name.slice(0, 1).toUpperCase()}</span>
-          <div><b>{person.name}</b><small>{person.role === 'admin' ? 'مدیر جلسه' : person.role === 'owner' ? 'مالک جلسه' : 'پیش‌فرض'}</small></div>
-        </div>
-        {isModerator && person.role !== 'owner' && <div className="participant-actions">
-          <button className="tool-chip" onClick={() => onRequest(person, 'microphone')}><Mic size={13}/> صدا</button>
-          <button className="tool-chip" onClick={() => onRequest(person, 'camera')}><Video size={13}/> دوربین</button>
-          <button className="tool-chip" onClick={() => onRequest(person, 'screen')}><MonitorUp size={13}/> صفحه</button>
-          {isOwner && person.userId && person.accountRole !== 'admin' && <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}><UserCog size={13}/>{person.role === 'admin' ? 'لغو مدیریت' : 'ارتقای مدیر'}</button>}
-        </div>}
-      </article>)}
+      {participants.map(person => {
+        const expanded = selectedIdentity === person.identity;
+        return <article className={expanded ? 'room-participant expanded' : 'room-participant'} key={person.identity}>
+          <button type="button" className="room-participant-main" aria-expanded={expanded}
+            onClick={() => setSelectedIdentity(current => current === person.identity ? '' : person.identity)}>
+            <span className="room-participant-avatar">{person.name.slice(0, 1).toUpperCase()}</span>
+            <div><b>{person.name}</b><small>{person.role === 'admin' ? 'مدیر جلسه' : person.role === 'owner' ? 'مالک جلسه' : 'پیش‌فرض'}</small></div>
+            <span className="participant-expand-label">{expanded ? 'بستن' : 'مدیریت'}</span>
+          </button>
+          {isModerator && person.role === 'default' && expanded && <div className="participant-action-menu">
+            <span className="participant-menu-hint">ارسال درخواست؛ فعال‌سازی فقط پس از تأیید خود کاربر</span>
+            <button className="tool-chip" onClick={() => onRequest(person, 'microphone')}><Mic size={13}/> درخواست اجازه میکروفون</button>
+            <button className="tool-chip" onClick={() => onRequest(person, 'camera')}><Video size={13}/> درخواست اجازه دوربین</button>
+            <button className="tool-chip" onClick={() => onRequest(person, 'screen')}><MonitorUp size={13}/> درخواست اشتراک صفحه</button>
+          </div>}
+          {isOwner && person.userId && person.role !== 'owner' && expanded && <div className="participant-action-menu">
+            <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}>
+              <UserCog size={13}/>{person.role === 'admin' ? 'برداشتن نقش مدیر' : 'ارتقای کاربر به مدیر'}
+            </button>
+          </div>}
+        </article>;
+      })}
     </div>}
     {recentOutgoing.length > 0 && <section className="permission-outgoing">
       <div className="tool-section-title"><b>درخواست‌های ارسال‌شده</b><span>{recentOutgoing.length} مورد</span></div>
@@ -334,8 +368,8 @@ function ParticipantsPane({
         <small className={request.status}>{requestStatusLabel(request.status)}</small>
       </div>)}
     </section>}
-    {!isModerator && <p className="tool-footnote">نقش پیش‌فرض فقط می‌تواند درخواست‌های دسترسی را بپذیرد یا رد کند؛ امکان مدیریت دیگران را ندارد.</p>}
-    {isModerator && !isOwner && <p className="tool-footnote">مدیر می‌تواند درخواست دسترسی بفرستد و وایت‌برد را مدیریت کند؛ بستن جلسه و ارتقای مدیر فقط در اختیار مالک است.</p>}
+    {!isModerator && <p className="tool-footnote">نقش پیش‌فرض در ابتدا اجازه انتشار صدا، تصویر یا صفحه ندارد. هر رسانه فقط بعد از قبول درخواست جداگانه توسط خود کاربر فعال می‌شود.</p>}
+    {isModerator && !isOwner && <p className="tool-footnote">مدیر می‌تواند درخواست دسترسی رسانه بفرستد و وایت‌برد را ویرایش کند؛ تعیین مدیر جدید، ضبط، گزارش حضور و بستن جلسه فقط در اختیار مالک است.</p>}
     {message && <div className="success-message"><Check size={14}/>{message}</div>}
     {error && <div className="error">{error}</div>}
   </div>;
