@@ -32,6 +32,13 @@ jobs:
         env:
           VITE_API_URL: https://ar-skyroom-api-production.up.railway.app
         run: npm run build -- --mode github-pages
+      - name: Smoke-test API and LiveKit
+        env:
+          API_URL: https://ar-skyroom-api-production.up.railway.app
+          LIVEKIT_URL: https://livekit-production-cf4cd3de.up.railway.app
+        run: |
+          curl --fail --silent --show-error --retry 10 --retry-delay 2 "$API_URL/api/health/ready"
+          curl --fail --silent --show-error "$LIVEKIT_URL/"
       - name: Add GitHub Pages SPA fallback
         working-directory: web
         run: cp dist/index.html dist/404.html
