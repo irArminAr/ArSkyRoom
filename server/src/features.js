@@ -22,6 +22,8 @@ const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || 'devkey';
 const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
 
 const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
+const MAX_PRESENTATIONS_PER_ROOM = 20;
+const MAX_TOTAL_PRESENTATION_BYTES = 350 * 1024 * 1024;
 const MAX_WHITEBOARD_STROKES = 500;
 const MAX_WHITEBOARD_POINTS = 300;
 
@@ -112,6 +114,7 @@ function sanitizeStroke(input, username) {
     y: Math.max(0, Math.min(1, Number(point?.y) || 0)),
   }));
   if (!points.length) throw new Error('قلم نقطه‌ای برای نمایش ندارد.');
+  if (points.length === 1) points.push({ ...points[0] });
   const rawColor = String(input.color || '#4338ca');
   const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : '#4338ca';
   const width = Math.max(1, Math.min(24, Number(input.width) || 3));
@@ -334,6 +337,16 @@ export function registerMeetingFeatureRoutes(app, {
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند فایل ارائه بارگذاری کند.' });
     if (!req.file) return res.status(400).json({ error: 'فایلی انتخاب نشده است.' });
+    room.presentations ||= [];
+    if (room.presentations.length >= MAX_PRESENTATIONS_PER_ROOM) {
+      return res.status(409).json({ error: 'هر جلسه حداکثر می‌تواند ۲۰ فایل ارائه داشته باشد.' });
+    }
+    const totalStoredBytes = store.rooms.reduce((sum, entry) =>
+      sum + (entry.presentations || []).reduce((roomSum, item) => roomSum + Number(item.size || 0), 0), 0
+    );
+    if (totalStoredBytes + req.file.size > MAX_TOTAL_PRESENTATION_BYTES) {
+      return res.status(507).json({ error: 'فضای ذخیره‌سازی ارائه‌ها پر شده است؛ ابتدا فایل‌های قدیمی را حذف کنید.' });
+    }
 
     const extension = path.extname(req.file.originalname || '').toLowerCase();
     const isPdf = extension === '.pdf' && req.file.buffer.subarray(0, 5).toString('ascii') === '%PDF-';
