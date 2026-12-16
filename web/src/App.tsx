@@ -130,6 +130,8 @@ function Meeting({ user }: { user: User }) {
   const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const [connectionAttempt, setConnectionAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
+  const [forceRelayOnly, setForceRelayOnly] = useState(false);
+  const relayFallbackTried = useRef(false);
   const nav = useNavigate();
 
   async function fetchMeetingDetails() {
@@ -162,8 +164,9 @@ function Meeting({ user }: { user: User }) {
     return () => { alive = false; };
   }, [code]);
 
-  async function retryConnection() {
+  async function retryConnection(useRelay = forceRelayOnly) {
     if (retrying) return;
+    if (useRelay) setForceRelayOnly(true);
     setRetrying(true);
     setConnectionError('');
     setConnectionState('connecting');
@@ -176,6 +179,18 @@ function Meeting({ user }: { user: User }) {
       setConnectionState('disconnected');
     } finally {
       setRetrying(false);
+    }
+  }
+
+  function handleConnectionFailure(message: string) {
+    setConnectionState('disconnected');
+    setConnectionError(message);
+    if (details.relayConfigured && !relayFallbackTried.current) {
+      relayFallbackTried.current = true;
+      setForceRelayOnly(true);
+      setConnectionState('connecting');
+      setConnectionError('اتصال مستقیم موفق نشد؛ در حال امتحان مسیر جایگزین TURN/TLS…');
+      void retryConnection(true);
     }
   }
 
@@ -193,13 +208,15 @@ function Meeting({ user }: { user: User }) {
         token={details.token}
         serverUrl={details.serverUrl}
         connect
-        connectOptions={details.iceServers.length > 0 ? { rtcConfig: { iceServers: details.iceServers } } : undefined}
+        connectOptions={details.iceServers.length > 0 ? {
+          rtcConfig: {
+            iceServers: details.iceServers,
+            ...(forceRelayOnly ? { iceTransportPolicy: 'relay' as RTCIceTransportPolicy } : {}),
+          },
+        } : undefined}
         onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
-        onError={(cause) => { setConnectionState('disconnected'); setConnectionError(cause.message || 'اتصال به سرور تماس برقرار نشد.'); }}
-        onDisconnected={(reason) => {
-          setConnectionState('disconnected');
-          setConnectionError(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.');
-        }}
+        onError={(cause) => handleConnectionFailure(cause.message || 'اتصال به سرور تماس برقرار نشد.')}
+        onDisconnected={(reason) => handleConnectionFailure(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.')}
       >
         <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
           <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}>
@@ -209,7 +226,7 @@ function Meeting({ user }: { user: User }) {
       </LiveKitRoom>
     </div>
     {connectionState !== 'connected' && <div className="meeting-connection-banner">
-      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{!details.relayConfigured ? ' · مسیر جایگزین TURN هنوز پیکربندی نشده است.' : ''}</span></div>
+      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}{forceRelayOnly ? ' · حالت سازگاری شبکه (TURN/TLS) فعال است.' : !details.relayConfigured ? ' · مسیر جایگزین TURN هنوز پیکربندی نشده است.' : ''}</span></div>
       {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={retryConnection} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
     </div>}
   </main>;
