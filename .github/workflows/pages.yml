@@ -38,7 +38,8 @@ jobs:
           node --check src/room-public.js
           node --check src/whiteboard.js
           node --check src/persistence.js
-          node --test src/permissions.test.js src/registration.test.js src/turn.test.js src/chat.test.js src/room-public.test.js src/whiteboard.test.js src/persistence.test.js
+          node --check src/storage-quota.js
+          node --test src/permissions.test.js src/registration.test.js src/turn.test.js src/chat.test.js src/room-public.test.js src/whiteboard.test.js src/persistence.test.js src/storage-quota.test.js
       - name: Verify server SDK imports
         working-directory: server
         run: node --input-type=module -e "await import('./src/features.js'); console.log('Server feature modules loaded successfully')"

@@ -19,6 +19,8 @@ import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } fr
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getRoomRole, getRoomPublishPolicy, isRoomModerator, isRoomOwner } from './permissions.js';
 import { sanitizeWhiteboardStroke } from './whiteboard.js';
+import { createSerialWriteQueue } from './persistence.js';
+import { canFitSharedStorage, sharedStorageBytes } from './storage-quota.js';
 import { normalizeChatMessage } from './chat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,6 +38,7 @@ const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'secret';
 const MAX_PRESENTATION_BYTES = 60 * 1024 * 1024;
 const MAX_PRESENTATIONS_PER_ROOM = 20;
 const MAX_TOTAL_PRESENTATION_BYTES = 350 * 1024 * 1024;
+const MAX_TOTAL_SHARED_FILE_BYTES = 400 * 1024 * 1024;
 const MAX_WHITEBOARD_STROKES = 500;
 
 export async function cleanupRoomAssets(roomId, recordings = []) {
@@ -168,6 +171,7 @@ export function registerMeetingFeatureRoutes(app, {
 
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+  const mediaMutationQueue = createSerialWriteQueue();
 
   const messageRate = new Map();
 
@@ -777,7 +781,7 @@ export function registerMeetingFeatureRoutes(app, {
   }));
 
 
-  app.post('/api/rooms/:code/files/link', auth(), asyncRoute(async (req, res) => {
+  app.post('/api/rooms/:code/files/link', auth(), asyncRoute((req, res) => mediaMutationQueue(async () => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند آدرس فایل اضافه کند.' });
@@ -817,9 +821,9 @@ export function registerMeetingFeatureRoutes(app, {
       throw error;
     }
     res.status(201).json({ file: publicRoomMedia(asset) });
-  }));
+  })));
 
-  app.post('/api/rooms/:code/files', auth(), uploadRoomMedia, asyncRoute(async (req, res) => {
+  app.post('/api/rooms/:code/files', auth(), uploadRoomMedia, asyncRoute((req, res) => mediaMutationQueue(async () => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند فایل اضافه کند.' });
@@ -829,11 +833,14 @@ export function registerMeetingFeatureRoutes(app, {
     if (room.mediaFiles.length >= MAX_ROOM_MEDIA_FILES) {
       return res.status(409).json({ error: 'هر جلسه حداکثر می‌تواند ۴۰ فایل چندرسانه‌ای داشته باشد.' });
     }
-    const totalBytes = store.rooms.reduce((sum, entry) =>
-      sum + (entry.mediaFiles || []).reduce((roomSum, item) => roomSum + Number(item.size || 0), 0), 0
+    const totalMediaBytes = (store.rooms || []).reduce((sum, entry) =>
+      sum + (entry.mediaFiles || []).reduce((roomSum, item) => roomSum + Math.max(0, Number(item.size) || 0), 0), 0
     );
-    if (totalBytes + req.file.size > MAX_ROOM_MEDIA_TOTAL_BYTES) {
-      return res.status(507).json({ error: 'فضای فایل‌های چندرسانه‌ای پر شده است؛ فایل‌های قدیمی را حذف کنید.' });
+    if (totalMediaBytes + req.file.size > MAX_ROOM_MEDIA_TOTAL_BYTES) {
+      return res.status(507).json({ error: 'سقف ۲۰۰ مگابایتی فایل‌های چندرسانه‌ای پر شده است.' });
+    }
+    if (!canFitSharedStorage(store.rooms, req.file.size, MAX_TOTAL_SHARED_FILE_BYTES)) {
+      return res.status(507).json({ error: 'فضای مشترک فایل‌ها و ارائه‌ها به سقف امن ۴۰۰ مگابایت رسیده است.' });
     }
 
     const extension = path.extname(req.file.originalname || '').toLowerCase();
@@ -866,7 +873,7 @@ export function registerMeetingFeatureRoutes(app, {
       throw error;
     }
     res.status(201).json({ file: publicRoomMedia(asset) });
-  }));
+  })));
 
   app.get('/api/rooms/:code/files/:id/download', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -888,7 +895,7 @@ export function registerMeetingFeatureRoutes(app, {
     stream.pipe(res);
   }));
 
-  app.delete('/api/rooms/:code/files/:id', auth(), asyncRoute(async (req, res) => {
+  app.delete('/api/rooms/:code/files/:id', auth(), asyncRoute((req, res) => mediaMutationQueue(async () => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند فایل حذف کند.' });
@@ -905,7 +912,7 @@ export function registerMeetingFeatureRoutes(app, {
       await unlink(path.join(MEDIA_FILES_DIR, room.id, file.storageName)).catch(() => {});
     }
     res.json({ deleted: true });
-  }));
+  })));
 
   app.get('/api/rooms/:code/presentations', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -918,7 +925,7 @@ export function registerMeetingFeatureRoutes(app, {
     });
   }));
 
-  app.post('/api/rooms/:code/presentations', auth(), uploadOne, asyncRoute(async (req, res) => {
+  app.post('/api/rooms/:code/presentations', auth(), uploadOne, asyncRoute((req, res) => mediaMutationQueue(async () => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند فایل ارائه بارگذاری کند.' });
@@ -927,11 +934,14 @@ export function registerMeetingFeatureRoutes(app, {
     if (room.presentations.length >= MAX_PRESENTATIONS_PER_ROOM) {
       return res.status(409).json({ error: 'هر جلسه حداکثر می‌تواند ۲۰ فایل ارائه داشته باشد.' });
     }
-    const totalStoredBytes = store.rooms.reduce((sum, entry) =>
-      sum + (entry.presentations || []).reduce((roomSum, item) => roomSum + Number(item.size || 0), 0), 0
+    const presentationBytes = (store.rooms || []).reduce((sum, entry) =>
+      sum + (entry.presentations || []).reduce((roomSum, item) => roomSum + Math.max(0, Number(item.size) || 0), 0), 0
     );
-    if (totalStoredBytes + req.file.size > MAX_TOTAL_PRESENTATION_BYTES) {
-      return res.status(507).json({ error: 'فضای ذخیره‌سازی ارائه‌ها پر شده است؛ ابتدا فایل‌های قدیمی را حذف کنید.' });
+    if (presentationBytes + req.file.size > MAX_TOTAL_PRESENTATION_BYTES) {
+      return res.status(507).json({ error: 'سقف ۳۵۰ مگابایتی ارائه‌ها پر شده است؛ ابتدا فایل‌های قدیمی را حذف کنید.' });
+    }
+    if (!canFitSharedStorage(store.rooms, req.file.size, MAX_TOTAL_SHARED_FILE_BYTES)) {
+      return res.status(507).json({ error: 'فضای مشترک فایل‌ها و ارائه‌ها به سقف امن ۴۰۰ مگابایت رسیده است.' });
     }
 
     const extension = path.extname(req.file.originalname || '').toLowerCase();
@@ -956,9 +966,15 @@ export function registerMeetingFeatureRoutes(app, {
     };
     room.presentations ||= [];
     room.presentations.push(presentation);
-    await persistStore();
+    try {
+      await persistStore();
+    } catch (error) {
+      room.presentations = room.presentations.filter((entry) => entry.id !== id);
+      await unlink(path.join(roomDirectory, storageName)).catch(() => {});
+      throw error;
+    }
     res.status(201).json({ presentation: { ...presentation, storageName: undefined } });
-  }));
+  })));
 
   app.get('/api/rooms/:code/presentations/:id/file', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -1004,21 +1020,30 @@ export function registerMeetingFeatureRoutes(app, {
     res.json({ page });
   }));
 
-  app.delete('/api/rooms/:code/presentations/:id', auth(), asyncRoute(async (req, res) => {
+  app.delete('/api/rooms/:code/presentations/:id', auth(), asyncRoute((req, res) => mediaMutationQueue(async () => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
     if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط میزبان می‌تواند فایل ارائه را حذف کند.' });
     const index = (room.presentations || []).findIndex((item) => item.id === req.params.id);
     if (index < 0) return res.status(404).json({ error: 'فایل ارائه پیدا نشد.' });
     const [presentation] = room.presentations.splice(index, 1);
+    const previousActiveId = room.activePresentationId;
+    const previousActivePage = room.activePresentationPage;
     if (room.activePresentationId === presentation.id) {
       room.activePresentationId = null;
       room.activePresentationPage = 0;
     }
-    await persistStore();
+    try {
+      await persistStore();
+    } catch (error) {
+      room.presentations.splice(index, 0, presentation);
+      room.activePresentationId = previousActiveId;
+      room.activePresentationPage = previousActivePage;
+      throw error;
+    }
     await unlink(path.join(PRESENTATION_DIR, room.id, presentation.storageName)).catch(() => {});
     res.json({ deleted: true });
-  }));
+  })));
 
   app.get('/api/rooms/:code/attendance', auth(), (req, res) => {
     const room = roomFor(store, req.params.code);
