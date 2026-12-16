@@ -300,7 +300,7 @@ app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
     identity,
     name: req.user.username,
     ttl: '2h',
-    metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: meetingRole }),
+    metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: meetingRole, accountRole: req.user.role }),
   });
   // Default participants may subscribe and receive control requests, but cannot publish media until they consent.
   accessToken.addGrant({ roomJoin: true, room: room.livekitRoomName, canPublish: meetingRole !== 'default', canSubscribe: true, canPublishData: true });
@@ -326,7 +326,7 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
     try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
     if (metadata.userId !== target.id) continue;
     await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
-      metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole }),
+      metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole, accountRole: target.role }),
       permission: { canPublish: nextRole === 'admin', canSubscribe: true, canPublishData: true },
     });
     if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
