@@ -15,7 +15,8 @@
     "livekit-client": "^2.15.6",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.1"
+    "react-router-dom": "^7.1.1",
+    "@meshesha/pptxjs": "^2.0.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.8",
