@@ -30,7 +30,7 @@ jobs:
       - name: Build frontend
         working-directory: web
         env:
-          VITE_API_URL: ${{ vars.VITE_API_URL }}
+          VITE_API_URL: https://ar-skyroom-api-production.up.railway.app
         run: npm run build -- --mode github-pages
       - name: Add GitHub Pages SPA fallback
         working-directory: web
