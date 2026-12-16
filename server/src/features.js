@@ -6,8 +6,13 @@ import { randomUUID } from 'node:crypto';
 import multer from 'multer';
 import {
   EgressClient,
-  EncodedFileOutput,
+  EncodedFileType,
+  FileOutput,
+  Output,
   S3Upload,
+  StartEgressRequest,
+  StorageConfig,
+  TemplateSource,
   WebhookReceiver,
 } from 'livekit-server-sdk';
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
@@ -498,25 +503,38 @@ export function registerMeetingFeatureRoutes(app, {
     const config = getS3Config();
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const filename = `${room.id}/${stamp}-${safeFileName(room.address || room.code)}.mp4`;
-    const fileOutput = new EncodedFileOutput({
-      filepath: filename,
-      output: {
-        case: 's3',
-        value: new S3Upload({
-          accessKey: config.accessKeyId,
-          secret: config.secretAccessKey,
-          bucket: config.bucket,
-          endpoint: config.endpoint,
-          region: config.region,
-          forcePathStyle: true,
-        }),
+    const egressRequest = new StartEgressRequest({
+      roomName: room.livekitRoomName,
+      source: {
+        case: 'template',
+        value: new TemplateSource({ layout: 'grid' }),
       },
+      outputs: [
+        new Output({
+          config: {
+            case: 'file',
+            value: new FileOutput({
+              fileType: EncodedFileType.MP4,
+              filepath: filename,
+            }),
+          },
+        }),
+      ],
+      storage: new StorageConfig({
+        provider: {
+          case: 's3',
+          value: new S3Upload({
+            accessKey: config.accessKeyId,
+            secret: config.secretAccessKey,
+            bucket: config.bucket,
+            endpoint: config.endpoint,
+            region: config.region,
+            forcePathStyle: true,
+          }),
+        },
+      }),
     });
-    const egressInfo = await egressClient.startRoomCompositeEgress(
-      room.livekitRoomName,
-      { file: fileOutput },
-      { layout: 'grid' }
-    );
+    const egressInfo = await egressClient.startEgress(egressRequest);
     const recording = {
       id: randomUUID(),
       egressId: egressInfo.egressId,
