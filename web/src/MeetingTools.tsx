@@ -527,13 +527,37 @@ function AttendancePane({ code }: { code: string }) {
     return total < 60 ? `${total} دقیقه` : `${Math.floor(total / 60)} ساعت و ${total % 60} دقیقه`;
   };
 
+  function exportCsv() {
+    if (!data?.participants.length) return;
+    const rows = [
+      ['نام کاربری', 'تعداد ورود', 'زمان کل (ثانیه)', 'اولین ورود', 'وضعیت'],
+      ...data.participants.map(person => [
+        person.username,
+        String(person.joins),
+        String(person.totalSeconds),
+        new Date(person.firstJoinedAt).toLocaleString('fa-IR'),
+        person.currentlyConnected ? 'حاضر' : 'خارج شده',
+      ]),
+    ];
+    const csv = '\uFEFF' + rows.map(row =>
+      row.map(value => `"${String(value).replace(/"/g, '""')}"`).join(',')
+    ).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `arskyroom-attendance-${code}.csv`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
   return <div className="tool-pane attendance-pane">
     <div className="attendance-stats">
       <div><small>شرکت‌کننده‌ها</small><b>{data?.summary.uniqueParticipants ?? '—'}</b></div>
       <div><small>اتصال‌ها</small><b>{data?.summary.totalConnections ?? '—'}</b></div>
       <div><small>حاضر در جلسه</small><b>{data?.summary.activeParticipants ?? '—'}</b></div>
     </div>
-    <div className="tool-section-title"><b>فهرست حضور</b><button className="text-button" onClick={refresh}>به‌روزرسانی</button></div>
+    <div className="tool-section-title"><b>فهرست حضور</b><div className="attendance-actions"><button className="text-button" onClick={refresh}>به‌روزرسانی</button><button className="btn btn-ghost small-btn" onClick={exportCsv} disabled={!data?.participants.length}><Download size={13}/> خروجی CSV</button></div></div>
     {loading ? <div className="empty small-empty"><Loader2 className="spin" size={17}/> در حال دریافت گزارش…</div> : !data?.participants.length ? <div className="empty small-empty">هنوز حضور ثبت‌شده‌ای وجود ندارد. این گزارش با رویدادهای اتصال LiveKit به‌روزرسانی می‌شود.</div> : <div className="attendance-list">
       {data.participants.map((person, index) => <article className="attendance-person" key={person.username + index}>
         <span className="attendance-avatar">{person.username.slice(0,1).toUpperCase()}</span>
