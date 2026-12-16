@@ -1,0 +1,547 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { FormEvent, PointerEvent, ReactNode } from 'react';
+import { useRoomContext } from '@livekit/components-react';
+import { RoomEvent } from 'livekit-client';
+import { PptxViewer } from '@meshesha/pptxjs/react';
+import {
+  Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
+  CircleDot, Download, FileText, FileUp, Loader2, Mic, MonitorUp, PenLine,
+  Presentation, Radio, Square, Trash2, Upload, Video, X,
+} from 'lucide-react';
+import { api, apiBlob, Room, User } from './api';
+
+type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | null;
+type Point = { x: number; y: number };
+type WhiteboardStroke = {
+  id: string;
+  color: string;
+  width: number;
+  tool: 'pen' | 'eraser';
+  points: Point[];
+  username?: string;
+  createdAt?: string;
+};
+type PresentationFile = {
+  id: string;
+  name: string;
+  type: 'pdf' | 'pptx';
+  mimeType: string;
+  size: number;
+  createdAt: string;
+  createdBy: string;
+};
+type Recording = {
+  id: string;
+  title: string;
+  status: string;
+  createdAt: string;
+  startedAt?: string | null;
+  endedAt?: string | null;
+  durationMs?: number | null;
+  fileSize?: number | null;
+  error?: string | null;
+};
+const WHITEBOARD_TOPIC = 'arskyroom.whiteboard';
+const PRESENTATION_TOPIC = 'arskyroom.presentation';
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+async function publishRoomMessage(room: ReturnType<typeof useRoomContext>, topic: string, value: unknown) {
+  const payload = encoder.encode(JSON.stringify(value));
+  await room.localParticipant.publishData(payload, { reliable: true, topic });
+}
+
+export function MeetingWorkspace({
+  user,
+  room: meetingRoom,
+  children,
+}: {
+  user: User;
+  room: Room;
+  children: ReactNode;
+}) {
+  const [activeTool, setActiveTool] = useState<ToolName>(null);
+  const isHost = meetingRoom.ownerId === user.id || user.role === 'admin';
+  const toggle = (tool: Exclude<ToolName, null>) => setActiveTool(current => current === tool ? null : tool);
+
+  return <div className="meeting-workspace">
+    <div className="meeting-tools-bar">
+      <div className="meeting-tools-brand"><Radio size={16}/> ابزارهای جلسه</div>
+      <button className={activeTool === 'whiteboard' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => toggle('whiteboard')}><PenLine size={16}/> وایت‌برد</button>
+      <button className={activeTool === 'presentations' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => toggle('presentations')}><Presentation size={16}/> ارائه فایل</button>
+      {isHost && <>
+        <button className={activeTool === 'recordings' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => toggle('recordings')}><CircleDot size={16}/> ضبط ابری</button>
+        <button className={activeTool === 'attendance' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => toggle('attendance')}><Activity size={16}/> حضور و غیاب</button>
+      </>}
+      <span className="meeting-tools-spacer"/>
+      {activeTool && <button className="meeting-tool-close" aria-label="بستن ابزار" onClick={() => setActiveTool(null)}><X size={17}/></button>}
+    </div>
+    <div className={activeTool ? 'meeting-workspace-body has-panel' : 'meeting-workspace-body'}>
+      <div className="meeting-call-area">{children}</div>
+      {activeTool && <aside className="meeting-tool-panel">
+        <header className="meeting-panel-heading">
+          <div>
+            <small>Ar SkyRoom</small>
+            <h2>{activeTool === 'whiteboard' ? 'وایت‌برد گروهی' : activeTool === 'presentations' ? 'ارائه فایل' : activeTool === 'recordings' ? 'ضبط ابری جلسه' : 'گزارش حضور و غیاب'}</h2>
+          </div>
+          <button className="icon-btn" onClick={() => setActiveTool(null)} aria-label="بستن"><X size={16}/></button>
+        </header>
+        {activeTool === 'whiteboard' && <WhiteboardPane code={meetingRoom.address || meetingRoom.code} isHost={isHost} user={user}/>}
+        {activeTool === 'presentations' && <PresentationPane code={meetingRoom.address || meetingRoom.code} isHost={isHost}/>}
+        {activeTool === 'recordings' && <RecordingPane code={meetingRoom.address || meetingRoom.code}/>}
+        {activeTool === 'attendance' && <AttendancePane code={meetingRoom.address || meetingRoom.code}/>}
+      </aside>}
+    </div>
+  </div>;
+}
+
+function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean; user: User }) {
+  const room = useRoomContext();
+  const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
+  const [color, setColor] = useState('#4338ca');
+  const [width, setWidth] = useState(4);
+  const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
+  const [draft, setDraft] = useState<WhiteboardStroke | null>(null);
+  const draftRef = useRef<WhiteboardStroke | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    api<{ strokes: WhiteboardStroke[] }>(`/api/rooms/${encodeURIComponent(code)}/whiteboard`)
+      .then(result => { if (alive) setStrokes(result.strokes || []); })
+      .catch(e => { if (alive) setError(e.message); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [code]);
+
+  useEffect(() => {
+    const onData = (payload: Uint8Array, _participant?: unknown, _kind?: unknown, topic?: string) => {
+      if (topic !== WHITEBOARD_TOPIC) return;
+      try {
+        const message = JSON.parse(decoder.decode(payload));
+        if (message.type === 'stroke' && message.stroke?.id) {
+          setStrokes(current => current.some(s => s.id === message.stroke.id) ? current : [...current, message.stroke].slice(-500));
+        } else if (message.type === 'clear') {
+          setStrokes([]);
+        }
+      } catch {
+        // Ignore invalid packets; the server remains the source of truth for saved strokes.
+      }
+    };
+    room.on(RoomEvent.DataReceived, onData);
+    return () => { room.off(RoomEvent.DataReceived, onData); };
+  }, [room]);
+
+  const pointFromEvent = (event: PointerEvent<SVGSVGElement>): Point => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(rect.width, 1))),
+      y: Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(rect.height, 1))),
+    };
+  };
+
+  function startStroke(event: PointerEvent<SVGSVGElement>) {
+    if (busy) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const first = pointFromEvent(event);
+    const next: WhiteboardStroke = {
+      id: crypto.randomUUID(),
+      color: tool === 'eraser' ? '#ffffff' : color,
+      width: tool === 'eraser' ? Math.max(16, width * 4) : width,
+      tool,
+      points: [first],
+      username: user.username,
+      createdAt: new Date().toISOString(),
+    };
+    draftRef.current = next;
+    setDraft(next);
+  }
+
+  function moveStroke(event: PointerEvent<SVGSVGElement>) {
+    if (!draftRef.current) return;
+    event.preventDefault();
+    const next = { ...draftRef.current, points: [...draftRef.current.points, pointFromEvent(event)].slice(-300) };
+    draftRef.current = next;
+    setDraft(next);
+  }
+
+  async function finishStroke() {
+    const finished = draftRef.current;
+    if (!finished) return;
+    draftRef.current = null;
+    setDraft(null);
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api<{ stroke: WhiteboardStroke }>(`/api/rooms/${encodeURIComponent(code)}/whiteboard/strokes`, {
+        method: 'POST',
+        body: JSON.stringify({ stroke: finished }),
+      });
+      setStrokes(current => [...current.filter(s => s.id !== result.stroke.id), result.stroke].slice(-500));
+      await publishRoomMessage(room, WHITEBOARD_TOPIC, { type: 'stroke', stroke: result.stroke });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'ذخیره قلم انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearBoard() {
+    if (!isHost || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/whiteboard`, { method: 'DELETE' });
+      setStrokes([]);
+      await publishRoomMessage(room, WHITEBOARD_TOPIC, { type: 'clear' });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'پاک‌کردن تخته انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const drawStroke = (stroke: WhiteboardStroke) => {
+    const points = stroke.points.map(p => `${p.x * 1000},${p.y * 600}`).join(' ');
+    return <polyline key={stroke.id} points={points} fill="none" stroke={stroke.color} strokeWidth={stroke.width} strokeLinecap="round" strokeLinejoin="round"/>;
+  };
+
+  return <div className="tool-pane whiteboard-pane">
+    <div className="whiteboard-toolbar">
+      <button className={tool === 'pen' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('pen')}><PenLine size={14}/> قلم</button>
+      <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('eraser')}><Square size={14}/> پاک‌کن</button>
+      <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={e => {setColor(e.target.value);setTool('pen');}}/></label>
+      <label className="width-control"><span>ضخامت</span><input type="range" min="1" max="12" value={width} onChange={e => setWidth(Number(e.target.value))}/></label>
+      {isHost && <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>}
+    </div>
+    <div className="whiteboard-canvas-wrap">
+      {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
+      <svg className="whiteboard-canvas" viewBox="0 0 1000 600" preserveAspectRatio="none"
+        onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
+        onPointerCancel={finishStroke} onContextMenu={e => e.preventDefault()}>
+        <rect x="0" y="0" width="1000" height="600" fill="#ffffff"/>
+        {strokes.map(drawStroke)}
+        {draft && drawStroke(draft)}
+      </svg>
+    </div>
+    <div className="tool-footnote"><span>{strokes.length} حرکت ذخیره‌شده</span><span>{busy ? 'در حال ذخیره…' : 'تغییرات برای همه شرکت‌کننده‌ها ارسال می‌شود'}</span></div>
+    {error && <div className="error">{error}</div>}
+  </div>;
+}
+
+function PresentationPane({ code, isHost }: { code: string; isHost: boolean }) {
+  const room = useRoomContext();
+  const [presentations, setPresentations] = useState<PresentationFile[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [blob, setBlob] = useState<Blob | null>(null);
+  const [fileUrl, setFileUrl] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState('');
+  const pptxRef = useRef<any>(null);
+  const activeFile = useMemo(() => presentations.find(item => item.id === activeId) || null, [presentations, activeId]);
+
+  const refresh = useCallback(async () => {
+    const result = await api<{
+      presentations: PresentationFile[];
+      activePresentationId: string | null;
+      activePresentationPage: number;
+    }>(`/api/rooms/${encodeURIComponent(code)}/presentations`);
+    setPresentations(result.presentations || []);
+    setActiveId(result.activePresentationId);
+    setPage(Number(result.activePresentationPage || 0));
+  }, [code]);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<{
+          presentations: PresentationFile[];
+          activePresentationId: string | null;
+          activePresentationPage: number;
+        }>(`/api/rooms/${encodeURIComponent(code)}/presentations`);
+        if (!alive) return;
+        setPresentations(result.presentations || []);
+        setActiveId(result.activePresentationId);
+        setPage(Number(result.activePresentationPage || 0));
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'دریافت فهرست ارائه‌ها ناموفق بود.');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 3000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code]);
+
+  useEffect(() => {
+    let alive = true;
+    setBlob(null);
+    setFileUrl('');
+    if (!activeId) return () => { alive = false; };
+    apiBlob(`/api/rooms/${encodeURIComponent(code)}/presentations/${encodeURIComponent(activeId)}/file`)
+      .then(file => { if (alive) setBlob(file); })
+      .catch(e => { if (alive) setError(e.message || 'بازکردن فایل ارائه ممکن نشد.'); });
+    return () => { alive = false; };
+  }, [code, activeId]);
+
+  useEffect(() => {
+    if (!blob || activeFile?.type !== 'pdf') return;
+    const url = URL.createObjectURL(blob);
+    setFileUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [blob, activeFile?.type]);
+
+  useEffect(() => {
+    if (activeFile?.type === 'pptx' && pptxRef.current && typeof pptxRef.current.goTo === 'function') {
+      pptxRef.current.goTo(page);
+    }
+  }, [page, activeFile?.type, blob]);
+
+  useEffect(() => {
+    const onData = (payload: Uint8Array, _participant?: unknown, _kind?: unknown, topic?: string) => {
+      if (topic !== PRESENTATION_TOPIC) return;
+      try {
+        const message = JSON.parse(decoder.decode(payload));
+        if (message.type === 'page' && Number.isInteger(message.page)) setPage(Math.max(0, message.page));
+      } catch {
+        // Ignore malformed presentation-control packets.
+      }
+    };
+    room.on(RoomEvent.DataReceived, onData);
+    return () => { room.off(RoomEvent.DataReceived, onData); };
+  }, [room]);
+
+  async function updatePage(nextPage: number) {
+    if (!isHost) return;
+    const safePage = Math.max(0, Math.min(2000, Math.trunc(nextPage)));
+    setPage(safePage);
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/presentations/page`, {
+        method: 'POST',
+        body: JSON.stringify({ page: safePage }),
+      });
+      await publishRoomMessage(room, PRESENTATION_TOPIC, { type: 'page', page: safePage });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'همگام‌سازی صفحه ارائه انجام نشد.');
+    }
+  }
+
+  async function activate(id: string | null) {
+    if (!isHost) return;
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/presentations/${id || 'none'}/activate`, { method: 'POST' });
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'انتخاب ارائه انجام نشد.');
+    }
+  }
+
+  async function uploadFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('presentation') as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    const data = new FormData();
+    data.append('file', file);
+    setUploading(true);
+    setError('');
+    try {
+      const result = await api<{ presentation: PresentationFile }>(`/api/rooms/${encodeURIComponent(code)}/presentations`, {
+        method: 'POST',
+        body: data,
+      });
+      await refresh();
+      await activate(result.presentation.id);
+      if (input) input.value = '';
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'بارگذاری فایل انجام نشد.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function deleteFile(id: string) {
+    if (!isHost) return;
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/presentations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'حذف فایل انجام نشد.');
+    }
+  }
+
+  return <div className="tool-pane presentation-pane">
+    {isHost && <form className="upload-presentation" onSubmit={uploadFile}>
+      <label className="upload-drop">
+        <FileUp size={19}/>
+        <span>انتخاب PDF یا PowerPoint</span>
+        <small>حداکثر ۶۰ مگابایت</small>
+        <input name="presentation" type="file" accept=".pdf,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" required/>
+      </label>
+      <button className="btn btn-primary" disabled={uploading}>{uploading ? <Loader2 className="spin" size={15}/> : <Upload size={15}/>} بارگذاری</button>
+    </form>}
+    <div className="presentation-list">
+      <div className="tool-section-title"><b>فایل‌های جلسه</b><span>{presentations.length} فایل</span></div>
+      {loading ? <div className="empty small-empty">در حال بارگذاری…</div> : presentations.length === 0 ? <div className="empty small-empty">هنوز فایلی برای ارائه وجود ندارد.</div> : presentations.map(file => <div className={file.id === activeId ? 'presentation-item active' : 'presentation-item'} key={file.id}>
+        <span className="presentation-file-icon">{file.type === 'pdf' ? <FileText size={17}/> : <Presentation size={17}/>}</span>
+        <button className="presentation-select" onClick={() => activate(file.id)}><b>{file.name}</b><small>{file.type.toUpperCase()} · {(file.size / (1024 * 1024)).toFixed(1)} MB</small></button>
+        {isHost && <button className="icon-btn mini-icon" title="حذف فایل" onClick={() => deleteFile(file.id)}><Trash2 size={14}/></button>}
+      </div>)}
+    </div>
+    {activeFile && <div className="presentation-stage">
+      <div className="presentation-stage-heading">
+        <b>{activeFile.name}</b>
+        {isHost && <button className="btn btn-ghost small-btn" onClick={() => activate(null)}>پایان ارائه</button>}
+      </div>
+      {!blob ? <div className="empty"><Loader2 className="spin" size={18}/> در حال بازکردن فایل…</div> : activeFile.type === 'pdf' ? <iframe className="pdf-frame" key={activeFile.id} src={`${fileUrl}#page=${page + 1}&view=FitH`} title={activeFile.name}/> : <div className="pptx-stage"><PptxViewer ref={pptxRef} src={blob} options={{ mode: 'slideshow', scale: 'contain', textDirection: 'auto', dir: 'rtl', keyboard: true }} onSlideChange={(index: number) => { if (isHost && index !== page) void updatePage(index); }} onError={(event: unknown) => setError(event instanceof Error ? event.message : 'نمایش فایل پاورپوینت با خطا روبه‌رو شد.')}/></div>}
+      {isHost && <div className="slide-controls">
+        <button className="icon-btn" onClick={() => updatePage(page - 1)} disabled={page <= 0}><ChevronRight size={17}/></button>
+        <label>شماره صفحه <input type="number" min="1" max="2001" value={page + 1} onChange={e => updatePage(Math.max(0, Number(e.target.value) - 1))}/></label>
+        <button className="icon-btn" onClick={() => updatePage(page + 1)}><ChevronLeft size={17}/></button>
+        <span>تغییر صفحه برای همه همگام می‌شود</span>
+      </div>}
+    </div>}
+    {error && <div className="error">{error}</div>}
+    {!isHost && <p className="tool-footnote">میزبان فایل و صفحه ارائه را برای همه کنترل می‌کند.</p>}
+  </div>;
+}
+
+function RecordingPane({ code }: { code: string }) {
+  const [recordings, setRecordings] = useState<Recording[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const refresh = useCallback(async () => {
+    const result = await api<{ recordings: Recording[] }>(`/api/rooms/${encodeURIComponent(code)}/recordings`);
+    setRecordings(result.recordings || []);
+  }, [code]);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<{ recordings: Recording[] }>(`/api/rooms/${encodeURIComponent(code)}/recordings`);
+        if (alive) setRecordings(result.recordings || []);
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'دریافت وضعیت ضبط‌ها ناموفق بود.');
+      }
+    };
+    poll();
+    const timer = window.setInterval(poll, 4000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code]);
+
+  const recordingInProgress = recordings.some(item => ['starting', 'recording', 'stopping'].includes(item.status));
+
+  async function startRecording() {
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/recordings/start`, { method: 'POST' });
+      setMessage('درخواست ضبط به سرور ارسال شد.');
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'شروع ضبط انجام نشد.');
+    } finally { setBusy(false); }
+  }
+
+  async function stopRecording(id: string) {
+    setBusy(true); setError('');
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/recordings/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'توقف ضبط انجام نشد.');
+    } finally { setBusy(false); }
+  }
+
+  async function downloadRecording(id: string) {
+    setBusy(true); setError('');
+    try {
+      const result = await api<{ url: string }>(`/api/rooms/${encodeURIComponent(code)}/recordings/${encodeURIComponent(id)}/download`);
+      window.open(result.url, '_blank', 'noopener,noreferrer');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'ساخت لینک دانلود انجام نشد.');
+    } finally { setBusy(false); }
+  }
+
+  const statusLabel = (status: string) => status === 'recording' ? 'در حال ضبط' : status === 'starting' ? 'در حال شروع' : status === 'stopping' ? 'در حال توقف' : status === 'complete' ? 'آماده دانلود' : status === 'failed' ? 'ناموفق' : status;
+
+  return <div className="tool-pane recording-pane">
+    <div className="recording-info"><CircleDot size={22}/><div><b>ضبط ابری جلسه</b><small>فایل پس از پایان ضبط در فضای ابری ذخیره می‌شود.</small></div></div>
+    <button className={recordingInProgress ? 'btn btn-danger record-action' : 'btn btn-primary record-action'} onClick={recordingInProgress ? undefined : startRecording} disabled={busy || recordingInProgress}>
+      {busy ? <Loader2 className="spin" size={16}/> : <CircleDot size={16}/>} {recordingInProgress ? 'ضبط در حال اجراست' : 'شروع ضبط جلسه'}
+    </button>
+    <div className="tool-section-title"><b>آرشیو ضبط‌ها</b><button className="text-button" onClick={refresh}>به‌روزرسانی</button></div>
+    {recordings.length === 0 ? <div className="empty small-empty">هنوز ضبطی برای این جلسه وجود ندارد.</div> : recordings.map(item => <article className="recording-item" key={item.id}>
+      <div className="recording-item-main"><b>{item.title}</b><small>{new Date(item.createdAt).toLocaleString('fa-IR')}</small><span className={item.status === 'complete' ? 'status-pill done' : item.status === 'failed' ? 'status-pill failed' : 'status-pill pending'}>{statusLabel(item.status)}</span>{item.error && <small className="recording-error">{item.error}</small>}</div>
+      <div className="recording-item-actions">
+        {['starting', 'recording'].includes(item.status) && <button className="icon-btn" title="توقف ضبط" onClick={() => stopRecording(item.id)} disabled={busy}><Square size={15}/></button>}
+        {item.status === 'complete' && <button className="btn btn-primary small-btn" onClick={() => downloadRecording(item.id)} disabled={busy}><Download size={14}/> دانلود</button>}
+      </div>
+    </article>)}
+    {message && <div className="success-message"><Check size={14}/>{message}</div>}
+    {error && <div className="error">{error}</div>}
+  </div>;
+}
+
+function AttendancePane({ code }: { code: string }) {
+  const [data, setData] = useState<{
+    summary: { uniqueParticipants: number; totalConnections: number; totalParticipantMinutes: number; activeParticipants: number };
+    participants: { username: string; joins: number; totalSeconds: number; firstJoinedAt: string; currentlyConnected: boolean }[];
+  } | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    const result = await api<typeof data>(`/api/rooms/${encodeURIComponent(code)}/attendance`);
+    setData(result);
+  }, [code]);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<typeof data>(`/api/rooms/${encodeURIComponent(code)}/attendance`);
+        if (alive) setData(result);
+        if (alive) setError('');
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'گزارش دریافت نشد.');
+      } finally { if (alive) setLoading(false); }
+    };
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code]);
+
+  const formatMinutes = (seconds: number) => {
+    const total = Math.max(0, Math.floor(seconds / 60));
+    return total < 60 ? `${total} دقیقه` : `${Math.floor(total / 60)} ساعت و ${total % 60} دقیقه`;
+  };
+
+  return <div className="tool-pane attendance-pane">
+    <div className="attendance-stats">
+      <div><small>شرکت‌کننده‌ها</small><b>{data?.summary.uniqueParticipants ?? '—'}</b></div>
+      <div><small>اتصال‌ها</small><b>{data?.summary.totalConnections ?? '—'}</b></div>
+      <div><small>حاضر در جلسه</small><b>{data?.summary.activeParticipants ?? '—'}</b></div>
+    </div>
+    <div className="tool-section-title"><b>فهرست حضور</b><button className="text-button" onClick={refresh}>به‌روزرسانی</button></div>
+    {loading ? <div className="empty small-empty"><Loader2 className="spin" size={17}/> در حال دریافت گزارش…</div> : !data?.participants.length ? <div className="empty small-empty">هنوز حضور ثبت‌شده‌ای وجود ندارد. این گزارش با رویدادهای اتصال LiveKit به‌روزرسانی می‌شود.</div> : <div className="attendance-list">
+      {data.participants.map((person, index) => <article className="attendance-person" key={person.username + index}>
+        <span className="attendance-avatar">{person.username.slice(0,1).toUpperCase()}</span>
+        <div><b>{person.username}</b><small>{person.joins} بار اتصال · ورود اول: {new Date(person.firstJoinedAt).toLocaleTimeString('fa-IR', {hour:'2-digit',minute:'2-digit'})}</small></div>
+        <div className="attendance-duration"><b>{formatMinutes(person.totalSeconds)}</b><small>{person.currentlyConnected ? 'اکنون حاضر' : 'خارج شده'}</small></div>
+      </article>)}
+    </div>}
+    {error && <div className="error">{error}</div>}
+    <p className="tool-footnote">زمان حضور از رویدادهای واقعی اتصال رسانه‌ای LiveKit محاسبه می‌شود، نه صرفاً بازشدن صفحه جلسه.</p>
+  </div>;
+}
