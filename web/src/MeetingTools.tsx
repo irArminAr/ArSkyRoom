@@ -628,6 +628,7 @@ export function MeetingWorkspace({
         const nextRole = metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default';
         setLocalRole(nextRole);
         if (nextRole === 'default') {
+          setAllowedMediaSources([]);
           void Promise.allSettled([
             room.localParticipant.setMicrophoneEnabled(false),
             room.localParticipant.setCameraEnabled(false),
@@ -636,6 +637,7 @@ export function MeetingWorkspace({
         }
       } catch {
         setLocalRole('default');
+        setAllowedMediaSources([]);
         void Promise.allSettled([
           room.localParticipant.setMicrophoneEnabled(false),
           room.localParticipant.setCameraEnabled(false),
@@ -661,7 +663,10 @@ export function MeetingWorkspace({
         if (result.role !== localRole) setLocalRole(result.role);
         setPermissionError('');
       } catch (error) {
-        if (alive && error instanceof Error) setPermissionError(error.message);
+        if (alive) {
+          setAllowedMediaSources([]);
+          if (error instanceof Error) setPermissionError(error.message);
+        }
       }
     };
     void poll();
