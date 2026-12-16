@@ -5,6 +5,7 @@ import {
   isRoomModerator,
   isRoomOwner,
   roomRoleCapabilities,
+  getRoomPublishPolicy,
 } from './permissions.js';
 
 const room = {
@@ -40,4 +41,49 @@ test('platform administrators stay default in rooms where they were not assigned
 
 test('unknown roles fall back to the least-privileged policy', () => {
   assert.deepEqual(roomRoleCapabilities('unexpected-role'), roomRoleCapabilities('default'));
+});
+
+test('default users can publish only individually approved media sources', () => {
+  const roomWithGrants = {
+    ...room,
+    mediaGrantsByUserId: { 'guest-1': [2, 3, 3, 999] },
+  };
+  assert.deepEqual(getRoomPublishPolicy(roomWithGrants, { id: 'guest-1' }), {
+    canPublish: true,
+    canPublishSources: [2, 3],
+  });
+});
+
+test('owner and assigned admin can publish all supported sources', () => {
+  assert.deepEqual(getRoomPublishPolicy(room, { id: 'owner-1' }), {
+    canPublish: true,
+    canPublishSources: [1, 2, 3, 4],
+  });
+  assert.deepEqual(getRoomPublishPolicy(room, { id: 'admin-1' }), {
+    canPublish: true,
+    canPublishSources: [1, 2, 3, 4],
+  });
+});
+
+test('owner media restrictions survive reconnects and apply to admin roles', () => {
+  const restrictedRoom = {
+    ...room,
+    mediaRestrictionsByUserId: { 'admin-1': [2, 1] },
+  };
+  assert.deepEqual(getRoomPublishPolicy(restrictedRoom, { id: 'admin-1' }), {
+    canPublish: true,
+    canPublishSources: [3, 4],
+  });
+});
+
+test('a default user with no grant or all granted sources muted cannot publish', () => {
+  const restrictedRoom = {
+    ...room,
+    mediaGrantsByUserId: { 'guest-1': [2] },
+    mediaRestrictionsByUserId: { 'guest-1': [2] },
+  };
+  assert.deepEqual(getRoomPublishPolicy(restrictedRoom, { id: 'guest-1' }), {
+    canPublish: false,
+    canPublishSources: [],
+  });
 });

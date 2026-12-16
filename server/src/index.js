@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
-import { getRoomRole } from './permissions.js';
+import { getRoomRole, getRoomPublishPolicy } from './permissions.js';
 import { createRegistrationQueue, normalizeUsername } from './registration.js';
 import { createCloudflareIceServers } from './turn.js';
 
@@ -58,6 +58,9 @@ async function initStore() {
       moderationLog: Array.isArray(room.moderationLog) ? room.moderationLog : [],
       permissionRequests: Array.isArray(room.permissionRequests) ? room.permissionRequests : [],
       mediaGrantsByIdentity: room.mediaGrantsByIdentity && typeof room.mediaGrantsByIdentity === 'object' ? room.mediaGrantsByIdentity : {},
+      mediaGrantsByUserId: room.mediaGrantsByUserId && typeof room.mediaGrantsByUserId === 'object' ? room.mediaGrantsByUserId : {},
+      mediaRestrictionsByUserId: room.mediaRestrictionsByUserId && typeof room.mediaRestrictionsByUserId === 'object' ? room.mediaRestrictionsByUserId : {},
+      chatMessages: Array.isArray(room.chatMessages) ? room.chatMessages : [],
       presentations: Array.isArray(room.presentations) ? room.presentations : [],
       whiteboardStrokes: Array.isArray(room.whiteboardStrokes) ? room.whiteboardStrokes : [],
       activePresentationId: room.activePresentationId || null,
@@ -222,7 +225,7 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
   const username = normalizeUsername(req.body?.username);
   const password = String(req.body?.password || '');
-  const user = store.users.find((entry) => entry.username === username);
+  const user = store.users.find((entry) => normalizeUsername(entry.username) === username);
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     return res.status(401).json({ error: 'نام کاربری یا رمز عبور اشتباه است.' });
   }
@@ -287,7 +290,7 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const room = {
     id, code: address, address, title, description, maxParticipants, visibility,
     ownerId: req.user.id, ownerName: req.user.username,
-    adminUserIds: [], bannedUserIds: [], moderationLog: [], permissionRequests: [], mediaGrantsByIdentity: {}, mediaFiles: [],
+    adminUserIds: [], bannedUserIds: [], moderationLog: [], permissionRequests: [], mediaGrantsByIdentity: {}, mediaGrantsByUserId: {}, mediaRestrictionsByUserId: {}, chatMessages: [], mediaFiles: [],
     livekitRoomName: `arskyroom-${id}`,
     createdAt: now, lastActivityAt: now,
   };
@@ -331,14 +334,21 @@ app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
   }
   const identity = `${req.user.id.slice(0, 8)}-${randomBytes(4).toString('hex')}`;
   const meetingRole = getRoomRole(room, req.user);
+  const publishPolicy = getRoomPublishPolicy(room, req.user);
   const accessToken = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
     identity,
     name: req.user.username,
     ttl: '2h',
     metadata: JSON.stringify({ userId: req.user.id, username: req.user.username, role: meetingRole, accountRole: req.user.role }),
   });
-  // Default participants may subscribe and receive control requests, but cannot publish media until they consent.
-  accessToken.addGrant({ roomJoin: true, room: room.livekitRoomName, canPublish: meetingRole !== 'default', canSubscribe: true, canPublishData: true });
+  // Default participants can publish only approved sources; owner mutes survive reconnects.
+  accessToken.addGrant({
+    roomJoin: true,
+    room: room.livekitRoomName,
+    ...publishPolicy,
+    canSubscribe: true,
+    canPublishData: true,
+  });
   const token = await accessToken.toJwt();
   res.json({ token, serverUrl: LIVEKIT_URL, role: meetingRole, room: { id: room.id, code: room.code, title: room.title } });
 }));
@@ -356,6 +366,9 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
   if (nextRole === 'admin') admins.add(target.id);
   else admins.delete(target.id);
   room.adminUserIds = [...admins];
+  room.mediaGrantsByUserId ||= {};
+  room.mediaRestrictionsByUserId ||= {};
+  if (nextRole === 'default') delete room.mediaGrantsByUserId[target.id];
   const liveParticipants = await roomService.listParticipants(room.livekitRoomName);
   const changedAt = new Date().toISOString();
   for (const participant of liveParticipants) {
@@ -365,8 +378,7 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
     await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
       metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole, accountRole: target.role }),
       permission: {
-        canPublish: nextRole === 'admin',
-        canPublishSources: nextRole === 'admin' ? undefined : [],
+        ...getRoomPublishPolicy(room, target),
         canSubscribe: true,
         canPublishData: true,
       },

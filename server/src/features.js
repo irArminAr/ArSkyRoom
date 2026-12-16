@@ -17,7 +17,8 @@ import {
 } from 'livekit-server-sdk';
 import { S3Client, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getRoomRole, isRoomModerator, isRoomOwner } from './permissions.js';
+import { getRoomRole, getRoomPublishPolicy, isRoomModerator, isRoomOwner } from './permissions.js';
+import { normalizeChatMessage } from './chat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '../data'));
@@ -192,6 +193,95 @@ export function registerMeetingFeatureRoutes(app, {
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 
+  const messageRate = new Map();
+
+  async function canReadRoomContent(room, user) {
+    if (isRoomModerator(room, user)) return true;
+    if ((room.bannedUserIds || []).includes(user.id)) return false;
+    const participants = await roomService.listParticipants(room.livekitRoomName);
+    return participants.some((participant) => metadataFor(participant).userId === user.id);
+  }
+
+  async function requireRoomContentAccess(req, res, room) {
+    const allowed = await canReadRoomContent(room, req.user);
+    if (!allowed) {
+      res.status((room.bannedUserIds || []).includes(req.user.id) ? 403 : 404).json({
+        error: 'برای مشاهده محتوای این جلسه باید عضو حاضر در جلسه باشید.',
+      });
+      return false;
+    }
+    return true;
+  }
+
+  app.get('/api/rooms/:code/messages', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
+    room.chatMessages ||= [];
+    res.set('Cache-Control', 'no-store');
+    res.json({ messages: room.chatMessages.slice(-150) });
+  }));
+
+  app.post('/api/rooms/:code/messages', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if ((room.bannedUserIds || []).includes(req.user.id)) {
+      return res.status(403).json({ error: 'دسترسی شما به گفتگو مسدود شده است.' });
+    }
+    const participants = await roomService.listParticipants(room.livekitRoomName);
+    const isCurrentParticipant = participants.some((participant) => metadataFor(participant).userId === req.user.id);
+    if (!isRoomModerator(room, req.user) && !isCurrentParticipant) {
+      return res.status(403).json({ error: 'برای ارسال پیام باید ابتدا وارد جلسه شوید.' });
+    }
+
+    let content;
+    try {
+      content = normalizeChatMessage(req.body?.message);
+    } catch (error) {
+      return res.status(400).json({ error: error.message || 'متن پیام معتبر نیست.' });
+    }
+
+    const now = Date.now();
+    const rateKey = `${room.id}:${req.user.id}`;
+    const recent = (messageRate.get(rateKey) || []).filter((timestamp) => now - timestamp < 5000);
+    if (recent.length >= 8) {
+      return res.status(429).json({ error: 'برای ارسال پیام‌های پشت‌سرهم کمی صبر کنید.' });
+    }
+    recent.push(now);
+    messageRate.set(rateKey, recent);
+    if (messageRate.size > 5000) {
+      for (const [key, timestamps] of messageRate) {
+        if (!timestamps.some((timestamp) => now - timestamp < 5000)) messageRate.delete(key);
+      }
+    }
+
+    room.chatMessages ||= [];
+    const message = {
+      id: randomUUID(),
+      userId: req.user.id,
+      username: req.user.username,
+      message: content,
+      createdAt: new Date(now).toISOString(),
+    };
+    room.chatMessages.push(message);
+    if (room.chatMessages.length > 1000) room.chatMessages.splice(0, room.chatMessages.length - 1000);
+    room.lastActivityAt = message.createdAt;
+    await persistStore();
+    res.status(201).json({ message });
+  }));
+
+  app.delete('/api/rooms/:code/messages/:id', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مدیر جلسه می‌تواند پیام‌ها را حذف کند.' });
+    room.chatMessages ||= [];
+    const index = room.chatMessages.findIndex((entry) => entry.id === req.params.id);
+    if (index < 0) return res.status(404).json({ error: 'پیام پیدا نشد.' });
+    room.chatMessages.splice(index, 1);
+    await persistStore();
+    res.json({ deleted: true });
+  }));
+
   app.get('/api/rooms/:code/bans', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
@@ -214,7 +304,7 @@ export function registerMeetingFeatureRoutes(app, {
     }
 
     const action = String(req.body?.action || '');
-    const allowedActions = new Set(['ban', 'unban', 'kick', 'mute_microphone', 'mute_camera']);
+    const allowedActions = new Set(['ban', 'unban', 'kick', 'mute_microphone', 'unmute_microphone', 'mute_camera', 'unmute_camera']);
     if (!allowedActions.has(action)) return res.status(400).json({ error: 'عملیات مدیریت معتبر نیست.' });
 
     room.bannedUserIds ||= [];
@@ -257,28 +347,52 @@ export function registerMeetingFeatureRoutes(app, {
       return res.json({ action, username: target.username, removed, banned: action === 'ban' });
     }
 
-    const wantedSource = action === 'mute_microphone' ? 2 : 1;
+    const wantedSource = action.endsWith('microphone') ? 2 : 1;
+    const isMute = action.startsWith('mute_');
+    room.mediaRestrictionsByUserId ||= {};
+    const currentRestrictions = Array.isArray(room.mediaRestrictionsByUserId[target.id])
+      ? [...room.mediaRestrictionsByUserId[target.id]]
+      : [];
+    room.mediaRestrictionsByUserId[target.id] = isMute
+      ? [...new Set([...currentRestrictions, wantedSource])]
+      : currentRestrictions.filter((source) => source !== wantedSource);
+
     let mutedTracks = 0;
-    for (const participant of targetParticipants) {
-      const tracks = Array.isArray(participant.tracks) ? participant.tracks : [];
-      for (const track of tracks) {
-        const source = track.source;
-        const sourceName = String(source || '').toLowerCase();
-        const matchesSource = Number(source) === wantedSource ||
-          (wantedSource === 2 && sourceName.includes('microphone')) ||
-          (wantedSource === 1 && sourceName.includes('camera'));
-        const trackSid = track.sid || track.trackSid;
-        if (!matchesSource || !trackSid) continue;
-        await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, true);
-        mutedTracks += 1;
+    try {
+      for (const participant of targetParticipants) {
+        await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
+          permission: {
+            ...getRoomPublishPolicy(room, target),
+            canSubscribe: true,
+            canPublishData: true,
+          },
+        });
+        if (!isMute) continue;
+        const tracks = Array.isArray(participant.tracks) ? participant.tracks : [];
+        for (const track of tracks) {
+          const source = track.source;
+          const sourceName = String(source || '').toLowerCase();
+          const matchesSource = Number(source) === wantedSource ||
+            (wantedSource === 2 && sourceName.includes('microphone')) ||
+            (wantedSource === 1 && sourceName.includes('camera'));
+          const trackSid = track.sid || track.trackSid;
+          if (!matchesSource || !trackSid) continue;
+          await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, true);
+          mutedTracks += 1;
+        }
       }
+      room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
+      await persistStore();
+    } catch (error) {
+      room.mediaRestrictionsByUserId[target.id] = currentRestrictions;
+      for (const participant of targetParticipants) {
+        await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
+          permission: { ...getRoomPublishPolicy(room, target), canSubscribe: true, canPublishData: true },
+        }).catch(() => {});
+      }
+      throw error;
     }
-    if (!mutedTracks) {
-      return res.status(409).json({ error: action === 'mute_microphone' ? 'این کاربر در حال حاضر میکروفون منتشرشده‌ای ندارد.' : 'این کاربر در حال حاضر دوربین منتشرشده‌ای ندارد.' });
-    }
-    room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
-    await persistStore();
-    res.json({ action, username: target.username, mutedTracks });
+    res.json({ action, username: target.username, mutedTracks, restricted: isMute });
   }));
 
 
@@ -419,14 +533,18 @@ export function registerMeetingFeatureRoutes(app, {
         return res.status(410).json({ error: 'اتصال شما به جلسه تغییر کرده است؛ درخواست جدیدی لازم است.' });
       }
       room.mediaGrantsByIdentity ||= {};
-      const currentSources = Array.isArray(room.mediaGrantsByIdentity[request.targetIdentity])
-        ? room.mediaGrantsByIdentity[request.targetIdentity]
-        : [];
+      room.mediaGrantsByUserId ||= {};
+      const currentSources = Array.isArray(room.mediaGrantsByUserId[req.user.id])
+        ? room.mediaGrantsByUserId[req.user.id]
+        : (Array.isArray(room.mediaGrantsByIdentity[request.targetIdentity])
+          ? room.mediaGrantsByIdentity[request.targetIdentity]
+          : []);
       const nextSources = [...new Set([...currentSources, ...MEDIA_PERMISSION_SOURCES[request.permission]])];
+      room.mediaGrantsByUserId[req.user.id] = nextSources;
+      const publishPolicy = getRoomPublishPolicy(room, req.user);
       await roomService.updateParticipant(room.livekitRoomName, request.targetIdentity, {
         permission: {
-          canPublish: true,
-          canPublishSources: nextSources,
+          ...publishPolicy,
           canSubscribe: true,
           canPublishData: true,
         },
@@ -570,11 +688,12 @@ export function registerMeetingFeatureRoutes(app, {
     })
   );
 
-  app.get('/api/rooms/:code/whiteboard', auth(), (req, res) => {
+  app.get('/api/rooms/:code/whiteboard', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     res.json({ strokes: Array.isArray(room.whiteboardStrokes) ? room.whiteboardStrokes : [] });
-  });
+  }));
 
   app.post('/api/rooms/:code/whiteboard/strokes', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -659,11 +778,12 @@ export function registerMeetingFeatureRoutes(app, {
     return safe;
   }
 
-  app.get('/api/rooms/:code/files', auth(), (req, res) => {
+  app.get('/api/rooms/:code/files', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     res.json({ files: (room.mediaFiles || []).map(publicRoomMedia) });
-  });
+  }));
 
   app.post('/api/rooms/:code/files', auth(), uploadRoomMedia, asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -717,6 +837,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.get('/api/rooms/:code/files/:id/download', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     const file = (room.mediaFiles || []).find((entry) => entry.id === req.params.id);
     if (!file) return res.status(404).json({ error: 'فایل پیدا نشد.' });
     const fullPath = path.join(MEDIA_FILES_DIR, room.id, file.storageName);
@@ -750,15 +871,16 @@ export function registerMeetingFeatureRoutes(app, {
     res.json({ deleted: true });
   }));
 
-  app.get('/api/rooms/:code/presentations', auth(), (req, res) => {
+  app.get('/api/rooms/:code/presentations', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     res.json({
       presentations: (room.presentations || []).map(({ storageName, ...item }) => item),
       activePresentationId: room.activePresentationId || null,
       activePresentationPage: Number(room.activePresentationPage || 0),
     });
-  });
+  }));
 
   app.post('/api/rooms/:code/presentations', auth(), uploadOne, asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -802,9 +924,10 @@ export function registerMeetingFeatureRoutes(app, {
     res.status(201).json({ presentation: { ...presentation, storageName: undefined } });
   }));
 
-  app.get('/api/rooms/:code/presentations/:id/file', auth(), (req, res) => {
+  app.get('/api/rooms/:code/presentations/:id/file', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     const presentation = (room.presentations || []).find((item) => item.id === req.params.id);
     if (!presentation) return res.status(404).json({ error: 'فایل ارائه پیدا نشد.' });
     const fullPath = path.join(PRESENTATION_DIR, room.id, presentation.storageName);
@@ -818,7 +941,7 @@ export function registerMeetingFeatureRoutes(app, {
       else res.destroy(error);
     });
     stream.pipe(res);
-  });
+  }));
 
   app.post('/api/rooms/:code/presentations/:id/activate', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);

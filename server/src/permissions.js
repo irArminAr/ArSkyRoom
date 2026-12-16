@@ -50,3 +50,23 @@ export function isRoomModerator(room, user) {
 export function isRoomOwner(room, user) {
   return getRoomRole(room, user) === 'owner';
 }
+
+const ALL_MEDIA_SOURCES = Object.freeze([1, 2, 3, 4]);
+
+export function getRoomPublishPolicy(room, user) {
+  const role = getRoomRole(room, user);
+  const approvedSources = role === 'owner' || role === 'admin'
+    ? ALL_MEDIA_SOURCES
+    : (Array.isArray(room?.mediaGrantsByUserId?.[user?.id])
+      ? room.mediaGrantsByUserId[user.id]
+      : []);
+  const mutedSources = Array.isArray(room?.mediaRestrictionsByUserId?.[user?.id])
+    ? room.mediaRestrictionsByUserId[user.id]
+    : [];
+  const allowedSources = [...new Set(approvedSources)]
+    .filter((source) => ALL_MEDIA_SOURCES.includes(source) && !mutedSources.includes(source));
+  return {
+    canPublish: allowedSources.length > 0,
+    canPublishSources: allowedSources,
+  };
+}
