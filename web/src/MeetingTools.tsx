@@ -5,7 +5,7 @@ import { RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
-  CircleDot, Download, FileText, FileUp, Loader2, Mic, MonitorUp, PenLine,
+  CircleDot, Download, DoorOpen, FileText, FileUp, Film, Image, Loader2, Mic, MonitorUp, Music2, PenLine,
   Presentation, Radio, Square, Trash2, Upload, Video, X, Users, ShieldCheck, Crown, UserCog, Clock,
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
