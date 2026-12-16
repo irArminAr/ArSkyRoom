@@ -309,7 +309,7 @@ function ParticipantsPane({
   </div>;
 }
 
-function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean; user: User }) {
+function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolean; user: User }) {
   const room = useRoomContext();
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
   const [color, setColor] = useState('#4338ca');
@@ -357,7 +357,7 @@ function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean;
   };
 
   function startStroke(event: PointerEvent<SVGSVGElement>) {
-    if (busy) return;
+    if (!canEdit || busy) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     const first = pointFromEvent(event);
@@ -404,7 +404,7 @@ function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean;
   }
 
   async function clearBoard() {
-    if (!isHost || busy) return;
+    if (!canEdit || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -429,11 +429,11 @@ function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean;
       <button className={tool === 'eraser' ? 'tool-chip selected' : 'tool-chip'} onClick={() => setTool('eraser')}><Square size={14}/> پاک‌کن</button>
       <label className="color-control" title="رنگ قلم"><input type="color" value={color} onChange={e => {setColor(e.target.value);setTool('pen');}}/></label>
       <label className="width-control"><span>ضخامت</span><input type="range" min="1" max="12" value={width} onChange={e => setWidth(Number(e.target.value))}/></label>
-      {isHost && <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>}
+      {canEdit && <button className="tool-chip danger-chip" onClick={clearBoard} disabled={busy}><Trash2 size={14}/> پاک‌کردن همه</button>}
     </div>
     <div className="whiteboard-canvas-wrap">
       {loading && <div className="tool-overlay"><Loader2 className="spin" size={18}/> در حال بارگذاری تخته…</div>}
-      <svg className="whiteboard-canvas" viewBox="0 0 1000 600" preserveAspectRatio="none"
+      <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
         onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
         onPointerCancel={finishStroke} onContextMenu={e => e.preventDefault()}>
         <rect x="0" y="0" width="1000" height="600" fill="#ffffff"/>
@@ -441,7 +441,7 @@ function WhiteboardPane({ code, isHost, user }: { code: string; isHost: boolean;
         {draft && drawStroke(draft)}
       </svg>
     </div>
-    <div className="tool-footnote"><span>{strokes.length} حرکت ذخیره‌شده</span><span>{busy ? 'در حال ذخیره…' : 'تغییرات برای همه شرکت‌کننده‌ها ارسال می‌شود'}</span></div>
+    <div className="tool-footnote"><span>{strokes.length} حرکت ذخیره‌شده</span><span>{busy ? 'در حال ذخیره…' : canEdit ? 'تغییرات برای همه شرکت‌کننده‌ها ارسال می‌شود' : 'حالت مشاهده؛ ویرایش فقط برای مالک و مدیران'}</span></div>
     {error && <div className="error">{error}</div>}
   </div>;
 }
