@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, PointerEvent } from 'react';
-import { GridLayout, ParticipantTile, RoomAudioRenderer, useChat, useLocalParticipant, useParticipants, useRoomContext, useTracks } from '@livekit/components-react';
+import { GridLayout, ParticipantTile, RoomAudioRenderer, useLocalParticipant, useParticipants, useRoomContext, useTracks } from '@livekit/components-react';
 import { RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
@@ -14,7 +14,8 @@ type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | '
 type PermissionKind = 'microphone' | 'camera' | 'screen';
 type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked'; createdAt: string; expiresAt: string };
 type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: PermissionRequest[] };
-type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default' };
+type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default'; microphoneEnabled: boolean; cameraEnabled: boolean };
+type RoomChatMessage = { id: string; userId: string; username: string; message: string; createdAt: string };
 type BannedUser = { id: string; username: string };
 type MediaFile = { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'document'; mimeType: string; size: number; createdAt: string; createdBy: string };
 type Point = { x: number; y: number };
@@ -138,48 +139,88 @@ function SkyroomStage({
   </section>;
 }
 
-function ChatPane({ user }: { user: User }) {
-  const { chatMessages, send, isSending } = useChat();
-  const { localParticipant } = useLocalParticipant();
+function ChatPane({ user, code }: { user: User; code: string }) {
+  const [chatMessages, setChatMessages] = useState<RoomChatMessage[]>([]);
   const [draft, setDraft] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
   const listRef = useRef<HTMLDivElement>(null);
+  const shouldStickToBottom = useRef(true);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<{ messages: RoomChatMessage[] }>(`/api/rooms/${encodeURIComponent(code)}/messages`);
+        if (alive) {
+          setChatMessages(result.messages || []);
+          setError('');
+        }
+      } catch (cause) {
+        if (alive) setError(cause instanceof Error ? cause.message : 'دریافت گفتگو انجام نشد.');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 1800);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code]);
 
   useEffect(() => {
     const element = listRef.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [chatMessages.length]);
+    if (element && shouldStickToBottom.current) element.scrollTop = element.scrollHeight;
+  }, [chatMessages]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     const message = draft.trim();
     if (!message || isSending) return;
+    setIsSending(true);
+    setError('');
     try {
-      await send(message);
+      const result = await api<{ message: RoomChatMessage }>(`/api/rooms/${encodeURIComponent(code)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ message }),
+      });
+      setChatMessages(current => [...current.filter(item => item.id !== result.message.id), result.message].slice(-150));
       setDraft('');
-    } catch {
-      // The room connection banner reports media/session connectivity; retain the draft on send failure.
+      shouldStickToBottom.current = true;
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'ارسال پیام انجام نشد.');
+    } finally {
+      setIsSending(false);
     }
   }
 
-  return <div className="tool-pane skyroom-chat-pane">
-    <div className="skyroom-chat-intro"><b>گفتگوی جلسه</b><span>پیام‌ها به‌صورت زنده برای افراد حاضر ارسال می‌شوند.</span></div>
-    <div className="skyroom-chat-messages" ref={listRef}>
-      {chatMessages.length === 0 && <div className="empty small-empty">هنوز پیامی ارسال نشده است.</div>}
-      {chatMessages.map((message, index) => {
-        const mine = message.from?.identity === localParticipant.identity;
-        const author = message.from?.name || message.from?.identity || 'شرکت‌کننده';
-        return <article className={mine ? 'skyroom-chat-message mine' : 'skyroom-chat-message'} key={message.id || `${message.timestamp}-${index}`}>
-          <div className="skyroom-chat-message-head"><b>{mine ? user.username : author}</b><time>{new Date(message.timestamp).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time></div>
+  return <div className="tool-pane skyroom-chat-pane" id="arskyroom-chat-pane">
+    <div className="skyroom-chat-intro"><b>گفتگوی جلسه</b><span>تاریخچه پیام‌ها برای اعضای جلسه ذخیره می‌شود.</span></div>
+    <div className="skyroom-chat-messages" ref={listRef} onScroll={event => {
+      const element = event.currentTarget;
+      shouldStickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 72;
+    }}>
+      {loading && chatMessages.length === 0 && <div className="empty small-empty">در حال دریافت گفتگو…</div>}
+      {!loading && chatMessages.length === 0 && <div className="empty small-empty">هنوز پیامی ارسال نشده است.</div>}
+      {chatMessages.map(message => {
+        const mine = message.userId === user.id;
+        return <article className={mine ? 'skyroom-chat-message mine' : 'skyroom-chat-message'} key={message.id}>
+          <div className="skyroom-chat-message-head">
+            <b>{mine ? 'شما' : message.username}</b>
+            <time>{new Date(message.createdAt).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time>
+          </div>
           <p>{message.message}</p>
         </article>;
       })}
     </div>
+    {error && <div className="error chat-error">{error}</div>}
     <form className="skyroom-chat-compose" onSubmit={submit}>
-      <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="پیام خود را بنویسید…" maxLength={2000}/>
+      <input value={draft} onChange={event => setDraft(event.target.value)} placeholder="پیام خود را بنویسید…" maxLength={2000}/>
       <button type="submit" className="btn btn-primary" disabled={!draft.trim() || isSending}>{isSending ? 'ارسال…' : 'ارسال'}</button>
     </form>
   </div>;
 }
+
 
 function FilePane({ code, isModerator }: { code: string; isModerator: boolean }) {
   const [files, setFiles] = useState<MediaFile[]>([]);
@@ -360,7 +401,7 @@ export function MeetingWorkspace({
     return () => { alive = false; window.clearInterval(timer); };
   }, [code, isOwner]);
 
-  async function moderateUser(userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'mute_camera') {
+  async function moderateUser(userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'unmute_microphone' | 'mute_camera' | 'unmute_camera') {
     if (!isOwner || !userId) return;
     if (action === 'ban' && !window.confirm(`آیا می‌خواهید ${username} را از این جلسه مسدود کنید؟`)) return;
     if (action === 'kick' && !window.confirm(`آیا می‌خواهید ${username} را موقتاً از جلسه خارج کنید؟`)) return;
@@ -376,7 +417,9 @@ export function MeetingWorkspace({
         unban: `محدودیت ${username} برداشته شد.`,
         kick: `${username} از جلسه خارج شد.`,
         mute_microphone: `میکروفون ${username} بی‌صدا شد.`,
+        unmute_microphone: `اجازهٔ میکروفون ${username} دوباره فعال شد.`,
         mute_camera: `دوربین ${username} خاموش شد.`,
+        unmute_camera: `اجازهٔ دوربین ${username} دوباره فعال شد.`,
       };
       setPermissionMessage(messages[action] || 'عملیات انجام شد.');
       await refreshBans().catch(() => {});
@@ -386,8 +429,7 @@ export function MeetingWorkspace({
   }
   const hasAcceptedPermission = (permission: PermissionKind) => requests.incoming.some((request) =>
     request.permission === permission &&
-    request.status === 'accepted' &&
-    request.targetIdentity === room.localParticipant.identity
+    request.status === 'accepted'
   );
   const canUseMicrophone = isModerator || hasAcceptedPermission('microphone');
   const canUseCamera = isModerator || hasAcceptedPermission('camera');
@@ -403,6 +445,8 @@ export function MeetingWorkspace({
         name: participant.name || String(metadata.username || participant.identity),
         userId: String(metadata.userId || ''),
         role: participantRole,
+        microphoneEnabled: participant.isMicrophoneEnabled,
+        cameraEnabled: participant.isCameraEnabled,
       } as RoomParticipant;
     }), [liveParticipants, room.localParticipant.identity]);
 
@@ -510,61 +554,69 @@ export function MeetingWorkspace({
 
   return <div className="meeting-workspace">
     <div className="meeting-tools-bar">
-      <div className="meeting-tools-brand"><Radio size={16}/> ابزارهای جلسه</div>
-      <button className={activeTool === 'participants' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'participants' ? null : 'participants')}><Users size={16}/> شرکت‌کنندگان{requests.incoming.some(request => request.status === 'pending') ? ' •' : ''}</button>
-      <button className={activeTool === 'chat' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'chat' ? null : 'chat')}><BookOpen size={16}/> گفتگو</button>
-      <button className={activeTool === 'files' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'files' ? null : 'files')}><FileUp size={16}/> فایل‌های جلسه</button>
-      <button className={activeTool === 'whiteboard' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'whiteboard' ? null : 'whiteboard')}><PenLine size={16}/> وایت‌برد</button>
-      <button className={activeTool === 'presentations' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'presentations' ? null : 'presentations')}><Presentation size={16}/> ارائه فایل</button>
+      <div className="meeting-tools-brand"><Radio size={16}/> <span>{meetingRoom.title}</span></div>
+      <button className={!activeTool ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="نمای جلسه" aria-label="نمای جلسه" onClick={() => setActiveTool(null)}><Video size={17}/><span>جلسه</span></button>
+      <button className={activeTool === 'whiteboard' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="وایت‌برد" onClick={() => setActiveTool('whiteboard')}><PenLine size={17}/><span>تخته</span></button>
+      <button className={activeTool === 'presentations' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="ارائه فایل" onClick={() => setActiveTool('presentations')}><Presentation size={17}/><span>ارائه</span></button>
+      <button className={activeTool === 'files' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="مدیریت فایل‌ها" onClick={() => setActiveTool('files')}><FileUp size={17}/><span>فایل‌ها</span></button>
       {isOwner && <>
-        <button className={activeTool === 'recordings' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'recordings' ? null : 'recordings')}><CircleDot size={16}/> ضبط ابری</button>
-        <button className={activeTool === 'attendance' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'attendance' ? null : 'attendance')}><Activity size={16}/> حضور و غیاب</button>
+        <button className={activeTool === 'recordings' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="ضبط جلسه" onClick={() => setActiveTool('recordings')}><CircleDot size={17}/><span>ضبط</span></button>
+        <button className={activeTool === 'attendance' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} title="گزارش حضور" onClick={() => setActiveTool('attendance')}><Activity size={17}/><span>حضور</span></button>
       </>}
       <span className="meeting-tools-spacer"/>
-      {isOwner && <button className="meeting-tool-btn meeting-close-room" onClick={closeRoom} disabled={closing}><Crown size={15}/> {closing ? 'در حال بستن…' : 'بستن جلسه'}</button>}
-      {activeTool && <button className="meeting-tool-close" aria-label="بستن ابزار" onClick={() => setActiveTool(null)}><X size={17}/></button>}
+      <span className="meeting-role-label">{isOwner ? 'مالک جلسه' : isModerator ? 'مدیر جلسه' : 'شرکت‌کننده'}</span>
+      <button className="meeting-tool-btn" title="شرکت‌کنندگان" onClick={() => document.getElementById('arskyroom-participants-pane')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}><Users size={17}/></button>
+      <button className="meeting-tool-btn" title="گفتگو" onClick={() => document.getElementById('arskyroom-chat-pane')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}><BookOpen size={17}/></button>
+      {isOwner && <button className="meeting-tool-btn meeting-close-room" onClick={closeRoom} disabled={closing} title="بستن جلسه"><Crown size={15}/><span>{closing ? 'در حال بستن…' : 'بستن جلسه'}</span></button>}
+      <button className="meeting-tool-btn meeting-leave-room" onClick={leaveMeeting} title="خروج از جلسه"><DoorOpen size={16}/><span>خروج</span></button>
     </div>
-    <div className={activeTool ? 'meeting-workspace-body has-panel' : 'meeting-workspace-body'}>
-      <div className="meeting-call-area">
-        <SkyroomStage
-          user={user}
-          canUseMicrophone={canUseMicrophone}
-          canUseCamera={canUseCamera}
-          canUseScreenShare={canUseScreenShare}
-          onOpenChat={() => setActiveTool('chat')}
-          onLeave={leaveMeeting}
-          onError={setPermissionError}
-        />
-      </div>
-      {activeTool && <aside className="meeting-tool-panel">
-        <header className="meeting-panel-heading">
-          <div>
-            <small>Ar SkyRoom · {isOwner ? 'مالک' : isModerator ? 'مدیر جلسه' : 'پیش‌فرض'}</small>
-            <h2>{activeTool === 'participants' ? 'شرکت‌کنندگان و مجوزها' : activeTool === 'chat' ? 'گفتگوی زنده' : activeTool === 'files' ? 'فایل‌های چندرسانه‌ای' : activeTool === 'whiteboard' ? 'وایت‌برد گروهی' : activeTool === 'presentations' ? 'ارائه فایل' : activeTool === 'recordings' ? 'ضبط ابری جلسه' : 'گزارش حضور و غیاب'}</h2>
-          </div>
-          <button className="icon-btn" onClick={() => setActiveTool(null)} aria-label="بستن"><X size={16}/></button>
+    <div className="meeting-workspace-body">
+      <main className="meeting-primary-workspace">
+        <header className="meeting-primary-heading">
+          <div><small>AR SKYROOM · {isOwner ? 'OWNER' : isModerator ? 'ADMIN' : 'DEFAULT'}</small><b>{activeTool === 'whiteboard' ? 'وایت‌برد گروهی' : activeTool === 'presentations' ? 'ارائه و اسلایدها' : activeTool === 'files' ? 'مدیریت فایل‌های جلسه' : activeTool === 'recordings' ? 'ضبط ابری جلسه' : activeTool === 'attendance' ? 'گزارش حضور و غیاب' : 'اتاق جلسه'}</b></div>
+          {activeTool && <button className="icon-btn" onClick={() => setActiveTool(null)} title="بازگشت به جلسه"><Video size={15}/> بازگشت</button>}
         </header>
-        {activeTool === 'chat' && <ChatPane user={user}/>}
-        {activeTool === 'files' && <FilePane code={code} isModerator={isModerator}/>}
-        {activeTool === 'participants' && <ParticipantsPane
-          participants={participants}
-          incoming={requests.incoming}
-          outgoing={requests.outgoing}
-          isOwner={isOwner}
-          isModerator={isModerator}
-          onRequest={sendPermissionRequest}
-          onRespond={respondToPermission}
-          onChangeRole={changeParticipantRole}
-          bannedUsers={bannedUsers}
-          onModerate={moderateUser}
-          message={permissionMessage}
-          error={permissionError}
-        />}
-        {activeTool === 'whiteboard' && <WhiteboardPane code={code} canEdit={isModerator} user={user}/>}
-        {activeTool === 'presentations' && <PresentationPane code={code} isHost={isOwner}/>}
-        {activeTool === 'recordings' && isOwner && <RecordingPane code={code}/>}
-        {activeTool === 'attendance' && isOwner && <AttendancePane code={code}/>}
-      </aside>}
+        <div className="meeting-primary-content" key={activeTool || 'stage'}>
+          {(!activeTool || activeTool === 'chat' || activeTool === 'participants') && <SkyroomStage
+            user={user}
+            canUseMicrophone={canUseMicrophone}
+            canUseCamera={canUseCamera}
+            canUseScreenShare={canUseScreenShare}
+            onOpenChat={() => document.getElementById('arskyroom-chat-pane')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
+            onLeave={leaveMeeting}
+            onError={setPermissionError}
+          />}
+          {activeTool === 'whiteboard' && <WhiteboardPane code={code} canEdit={isModerator} user={user}/>}
+          {activeTool === 'presentations' && <PresentationPane code={code} isHost={isOwner}/>}
+          {activeTool === 'files' && <FilePane code={code} isModerator={isModerator}/>}
+          {activeTool === 'recordings' && isOwner && <RecordingPane code={code}/>}
+          {activeTool === 'attendance' && isOwner && <AttendancePane code={code}/>}
+        </div>
+        {(permissionMessage || permissionError) && <div className="meeting-inline-status">{permissionMessage && <span className="success-message"><Check size={13}/>{permissionMessage}</span>}{permissionError && <span className="error">{permissionError}</span>}</div>}
+      </main>
+      <aside className="meeting-right-rail">
+        <section className="meeting-side-section" id="arskyroom-participants-pane">
+          <header className="meeting-side-heading"><b><Users size={14}/> شرکت‌کنندگان</b><span>{participants.length + 1}</span></header>
+          <ParticipantsPane
+            participants={participants}
+            incoming={requests.incoming}
+            outgoing={requests.outgoing}
+            isOwner={isOwner}
+            isModerator={isModerator}
+            onRequest={sendPermissionRequest}
+            onRespond={respondToPermission}
+            onChangeRole={changeParticipantRole}
+            bannedUsers={bannedUsers}
+            onModerate={moderateUser}
+            message={permissionMessage}
+            error={permissionError}
+          />
+        </section>
+        <section className="meeting-side-section chat-side-section">
+          <header className="meeting-side-heading"><b><BookOpen size={14}/> گفتگوی زنده</b><span>{requests.incoming.filter(request => request.status === 'pending').length || ''}</span></header>
+          <ChatPane user={user} code={code}/>
+        </section>
+      </aside>
     </div>
   </div>;
 }
@@ -604,7 +656,7 @@ function ParticipantsPane({
   onRespond: (request: PermissionRequest, accepted: boolean) => void;
   onChangeRole: (target: RoomParticipant) => void;
   bannedUsers: BannedUser[];
-  onModerate: (userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'mute_camera') => void;
+  onModerate: (userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'unmute_microphone' | 'mute_camera' | 'unmute_camera') => void;
   message: string;
   error: string;
 }) {
@@ -642,8 +694,8 @@ function ParticipantsPane({
           </div>}
           {isOwner && person.userId && person.role !== 'owner' && expanded && <div className="participant-action-menu owner-controls">
             <b className="participant-menu-hint">کنترل‌های مالک جلسه</b>
-            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'mute_microphone')}><Mic size={13}/> بی‌صدا کردن میکروفون</button>
-            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'mute_camera')}><Video size={13}/> خاموش‌کردن دوربین</button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, person.microphoneEnabled ? 'mute_microphone' : 'unmute_microphone')}><Mic size={13}/> {person.microphoneEnabled ? 'بی‌صدا کردن میکروفون' : 'اجازهٔ میکروفون'}</button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, person.cameraEnabled ? 'mute_camera' : 'unmute_camera')}><Video size={13}/> {person.cameraEnabled ? 'خاموش‌کردن دوربین' : 'اجازهٔ دوربین'}</button>
             <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'kick')}><X size={13}/> خروج موقت از جلسه</button>
             <button className="tool-chip danger-chip" onClick={() => onModerate(person.userId, person.name, 'ban')}><ShieldCheck size={13}/> مسدودکردن از جلسه</button>
             <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}>
@@ -677,7 +729,7 @@ function ParticipantsPane({
 function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolean; user: User }) {
   const room = useRoomContext();
   const [strokes, setStrokes] = useState<WhiteboardStroke[]>([]);
-  const [color, setColor] = useState('#4338ca');
+  const [color, setColor] = useState('#e9edf7');
   const [width, setWidth] = useState(4);
   const [tool, setTool] = useState<'pen' | 'eraser'>('pen');
   const [draft, setDraft] = useState<WhiteboardStroke | null>(null);
@@ -728,7 +780,7 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
     const first = pointFromEvent(event);
     const next: WhiteboardStroke = {
       id: crypto.randomUUID(),
-      color: tool === 'eraser' ? '#ffffff' : color,
+      color: tool === 'eraser' ? '#030509' : color,
       width: tool === 'eraser' ? Math.max(16, width * 4) : width,
       tool,
       points: [first],
@@ -801,7 +853,7 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
       <svg className={canEdit ? 'whiteboard-canvas' : 'whiteboard-canvas read-only'} viewBox="0 0 1000 600" preserveAspectRatio="none"
         onPointerDown={startStroke} onPointerMove={moveStroke} onPointerUp={finishStroke}
         onPointerCancel={finishStroke} onContextMenu={e => e.preventDefault()}>
-        <rect x="0" y="0" width="1000" height="600" fill="#ffffff"/>
+        <rect x="0" y="0" width="1000" height="600" fill="#030509"/>
         {strokes.map(drawStroke)}
         {draft && drawStroke(draft)}
       </svg>

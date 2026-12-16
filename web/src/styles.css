@@ -294,3 +294,71 @@
   .skyroom-chat-compose{flex-wrap:wrap}
   .skyroom-chat-compose input{flex-basis:100%}
 }
+
+
+/* Full SkyRoom-style working layout */
+.meeting-tools-bar{min-height:48px;gap:4px;padding:5px 8px;direction:rtl}
+.meeting-tools-brand{max-width:230px;min-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:10px}
+.meeting-tools-brand span{overflow:hidden;text-overflow:ellipsis}
+.meeting-tool-btn{min-width:34px;justify-content:center;padding:8px 10px}
+.meeting-role-label{font-size:9px;color:#99a7c0;padding:0 10px;white-space:nowrap}
+.meeting-leave-room{color:#ffb1bd!important;background:#943b501a!important;border-color:#a34f633a!important}
+.meeting-workspace-body{grid-template-columns:minmax(0,1fr) minmax(285px,335px);gap:8px;direction:ltr}
+.meeting-primary-workspace{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:11px;background:#070a11;direction:rtl}
+.meeting-primary-heading{min-height:38px;display:flex;align-items:center;justify-content:space-between;gap:9px;padding:6px 12px;border-bottom:1px solid var(--line);background:#121a2a;flex:none}
+.meeting-primary-heading>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.meeting-primary-heading small{font-size:7px;letter-spacing:1px;color:#75829b}
+.meeting-primary-heading b{font-size:10px;color:#e5e9f4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meeting-primary-heading .icon-btn{width:auto;padding:5px 9px;display:flex;gap:6px;font-size:9px}
+.meeting-primary-content{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden}
+.meeting-primary-content>.skyroom-stage{width:100%;height:100%;min-height:0}
+.meeting-primary-content>.tool-pane{width:100%;height:100%;min-height:0;overflow:auto}
+.meeting-inline-status{display:flex;flex-direction:column;gap:5px;padding:5px 10px;background:#111827;border-top:1px solid var(--line);flex:none}
+.meeting-inline-status .success-message,.meeting-inline-status .error{margin:0;font-size:9px}
+.meeting-right-rail{display:grid;grid-template-rows:minmax(170px,.9fr) minmax(190px,1.1fr);gap:8px;min-width:0;min-height:0;direction:rtl}
+.meeting-side-section{display:flex;flex-direction:column;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:11px;background:#111827}
+.meeting-side-heading{height:36px;min-height:36px;display:flex;align-items:center;justify-content:space-between;padding:0 11px;background:#1a2539;border-bottom:1px solid var(--line);color:#dfe5f1}
+.meeting-side-heading b{display:flex;align-items:center;gap:7px;font-size:9px}
+.meeting-side-heading svg{color:#9e90ff}
+.meeting-side-heading span{min-width:18px;text-align:center;border-radius:20px;padding:2px 6px;background:#9284ff1b;color:#b8adff;font-size:8px}
+.meeting-side-section>.participants-pane{flex:1;min-height:0;overflow:auto;padding:9px}
+.meeting-side-section>.skyroom-chat-pane{flex:1;min-height:0;overflow:hidden;padding:9px}
+.meeting-side-section .skyroom-chat-intro{display:none}
+.meeting-side-section .skyroom-chat-messages{min-height:0;padding:5px 2px}
+.meeting-side-section .skyroom-chat-compose{padding-top:7px}
+.meeting-side-section .skyroom-chat-compose input{font-size:9px;padding:8px}
+.meeting-side-section .skyroom-chat-compose .btn{font-size:9px;padding:7px 10px}
+.meeting-side-section .room-participant{padding:7px;gap:6px}
+.meeting-side-section .room-participant-main{gap:7px}
+.meeting-side-section .room-participant-avatar{width:27px;height:27px}
+.meeting-side-section .participant-action-menu{padding-top:7px}
+.meeting-side-section .permission-incoming{padding:8px}
+.meeting-side-section .permission-request-card{padding:8px;align-items:flex-start;flex-direction:column}
+.meeting-side-section .permission-request-actions{width:100%}
+.meeting-side-section .permission-request-actions button{flex:1}
+.meeting-side-section .tool-footnote{font-size:8px}
+.meeting-primary-content .whiteboard-pane{display:flex;flex-direction:column;gap:8px}
+.meeting-primary-content .whiteboard-canvas-wrap{flex:1;min-height:0;aspect-ratio:auto;background:#030509;border-color:#29364d}
+.meeting-primary-content .whiteboard-canvas{cursor:crosshair}
+.meeting-primary-content .whiteboard-canvas rect{fill:#030509}
+.meeting-primary-content .whiteboard-toolbar{position:relative;z-index:3;gap:5px;padding:5px;background:#151e2f;border:1px solid var(--line);border-radius:8px}
+.meeting-primary-content .whiteboard-toolbar .tool-chip{font-size:8px}
+.meeting-primary-content .presentation-stage{flex:1;min-height:0}
+.meeting-primary-content .pdf-frame,.meeting-primary-content .pptx-stage{height:100%;min-height:350px}
+@media(max-width:900px){
+  .meeting-workspace-body{grid-template-columns:minmax(0,1fr) minmax(250px,290px)}
+}
+@media(max-width:680px){
+  .meeting-tools-bar{overflow-x:auto;flex-wrap:nowrap;justify-content:flex-start}
+  .meeting-tools-brand{min-width:80px;font-size:9px;padding-inline:5px}
+  .meeting-tool-btn{flex:none;white-space:nowrap;font-size:8px;padding:7px 8px}
+  .meeting-tool-btn span{display:none}
+  .meeting-role-label{display:none}
+  .meeting-workspace-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(340px,58vh) auto;overflow:auto}
+  .meeting-right-rail{grid-template-rows:minmax(220px,auto) minmax(260px,330px)}
+  .meeting-primary-workspace{min-height:340px}
+  .meeting-primary-content>.tool-pane{max-height:58vh}
+  .meeting-primary-content .whiteboard-canvas-wrap{min-height:280px}
+  .meeting-primary-content .presentation-stage{min-height:420px}
+  .meeting-inline-status{max-height:80px;overflow:auto}
+}
