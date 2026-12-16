@@ -82,12 +82,32 @@ export function MeetingWorkspace({
   const liveParticipants = useParticipants();
   const code = meetingRoom.address || meetingRoom.code;
   const [activeTool, setActiveTool] = useState<ToolName>(null);
+  const [localRole, setLocalRole] = useState<'owner' | 'admin' | 'default'>(role);
   const [requests, setRequests] = useState<PermissionRequestState>({ incoming: [], outgoing: [] });
   const [permissionMessage, setPermissionMessage] = useState('');
   const [permissionError, setPermissionError] = useState('');
   const [closing, setClosing] = useState(false);
-  const isOwner = role === 'owner' || meetingRoom.ownerId === user.id;
-  const isModerator = isOwner || role === 'admin';
+  useEffect(() => {
+    setLocalRole(role);
+  }, [role]);
+
+  useEffect(() => {
+    const onLocalMetadataChanged = (participant: { identity: string; metadata?: string }) => {
+      if (participant.identity !== room.localParticipant.identity) return;
+      try {
+        const metadata = JSON.parse(participant.metadata || '{}');
+        setLocalRole(metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : 'default');
+      } catch {
+        setLocalRole('default');
+      }
+    };
+    room.on(RoomEvent.ParticipantMetadataChanged, onLocalMetadataChanged);
+    onLocalMetadataChanged(room.localParticipant);
+    return () => { room.off(RoomEvent.ParticipantMetadataChanged, onLocalMetadataChanged); };
+  }, [room]);
+
+  const isOwner = localRole === 'owner' || meetingRoom.ownerId === user.id;
+  const isModerator = isOwner || localRole === 'admin';
   const participants = useMemo(() => liveParticipants
     .filter(participant => participant.identity !== room.localParticipant.identity)
     .map(participant => {
