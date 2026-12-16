@@ -375,6 +375,7 @@ export function registerMeetingFeatureRoutes(app, {
   app.get('/api/rooms/:code/permission-requests', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
     if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!await requireRoomContentAccess(req, res, room)) return;
     room.permissionRequests ||= [];
     const now = Date.now();
     let changed = false;

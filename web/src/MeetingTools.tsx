@@ -255,11 +255,22 @@ function FilePane({ code, isModerator }: { code: string; isModerator: boolean })
 
   useEffect(() => {
     let alive = true;
-    api<{ files: MediaFile[] }>(`/api/rooms/${encodeURIComponent(code)}/files`)
-      .then(result => { if (alive) setFiles(result.files || []); })
-      .catch(cause => { if (alive) setError(cause instanceof Error ? cause.message : 'دریافت فایل‌ها انجام نشد.'); })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
+    const poll = async () => {
+      try {
+        const result = await api<{ files: MediaFile[] }>(`/api/rooms/${encodeURIComponent(code)}/files`);
+        if (alive) {
+          setFiles(result.files || []);
+          setError('');
+        }
+      } catch (cause) {
+        if (alive) setError(cause instanceof Error ? cause.message : 'دریافت فایل‌ها انجام نشد.');
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, [code]);
 
   useEffect(() => () => {
