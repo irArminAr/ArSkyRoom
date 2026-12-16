@@ -50,6 +50,16 @@ const PRESENTATION_TOPIC = 'arskyroom.presentation';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+function roleOfDataSender(participant?: unknown) {
+  if (!participant || typeof participant !== 'object') return '';
+  try {
+    const metadata = JSON.parse((participant as { metadata?: string }).metadata || '{}');
+    return metadata.role === 'owner' || metadata.role === 'admin' ? metadata.role : '';
+  } catch {
+    return '';
+  }
+}
+
 async function publishRoomMessage(room: ReturnType<typeof useRoomContext>, topic: string, value: unknown) {
   const payload = encoder.encode(JSON.stringify(value));
   await room.localParticipant.publishData(payload, { reliable: true, topic });
@@ -331,8 +341,8 @@ function WhiteboardPane({ code, canEdit, user }: { code: string; canEdit: boolea
   }, [code]);
 
   useEffect(() => {
-    const onData = (payload: Uint8Array, _participant?: unknown, _kind?: unknown, topic?: string) => {
-      if (topic !== WHITEBOARD_TOPIC) return;
+    const onData = (payload: Uint8Array, participant?: unknown, _kind?: unknown, topic?: string) => {
+      if (topic !== WHITEBOARD_TOPIC || !roleOfDataSender(participant)) return;
       try {
         const message = JSON.parse(decoder.decode(payload));
         if (message.type === 'stroke' && message.stroke?.id) {
@@ -519,8 +529,8 @@ function PresentationPane({ code, isHost }: { code: string; isHost: boolean }) {
   }, [page, activeFile?.type, blob]);
 
   useEffect(() => {
-    const onData = (payload: Uint8Array, _participant?: unknown, _kind?: unknown, topic?: string) => {
-      if (topic !== PRESENTATION_TOPIC) return;
+    const onData = (payload: Uint8Array, participant?: unknown, _kind?: unknown, topic?: string) => {
+      if (topic !== PRESENTATION_TOPIC || roleOfDataSender(participant) !== 'owner') return;
       try {
         const message = JSON.parse(decoder.decode(payload));
         if (message.type === 'page' && Number.isInteger(message.page)) setPage(Math.max(0, message.page));
