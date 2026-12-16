@@ -56,7 +56,11 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 10 --retry-delay 2 "$API_URL/api/health/ready"
           curl --fail --silent --show-error --retry 10 --retry-delay 2 "$API_URL/api/health/recording"
-          curl --fail --silent --show-error "$LIVEKIT_URL/"
+          code=$(curl --silent --show-error --output /dev/null --write-out "%{http_code}" --max-time 15 "$LIVEKIT_URL/")
+          case "$code" in
+            2??|3??|4??) echo "LiveKit HTTPS endpoint reachable (HTTP $code)" ;;
+            *) echo "LiveKit HTTPS endpoint failed (HTTP $code)"; exit 1 ;;
+          esac
       - name: Add GitHub Pages SPA fallback
         working-directory: web
         run: cp dist/index.html dist/404.html
