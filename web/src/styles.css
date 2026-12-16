@@ -198,3 +198,33 @@
     justify-content: center;
   }
 }
+
+
+/* Connection recovery and owner moderation */
+.meeting-connection-banner {
+  position: fixed;
+  z-index: 20;
+  left: 18px;
+  right: 18px;
+  bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border: 1px solid #9b8cff55;
+  border-radius: 12px;
+  background: #111827f2;
+  box-shadow: 0 15px 40px #0008;
+}
+.meeting-connection-banner>div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.meeting-connection-banner b { color:#eeeaff; font-size:12px; }
+.meeting-connection-banner span { color:#aeb8cb; font-size:10px; overflow-wrap:anywhere; }
+.owner-controls { background:#151d2d; border-radius:8px; padding:10px; }
+.owner-controls .danger-chip { color:#ffb1b8; border-color:#ff667744; background:#ff667711; }
+.banned-users { border-color:#ff667744; }
+.banned-users .text-button { color:#a99dff; }
+@media (max-width:640px) {
+  .meeting-connection-banner { left:8px; right:8px; bottom:8px; flex-direction:column; align-items:stretch; }
+  .meeting-connection-banner .btn { width:100%; justify-content:center; }
+}

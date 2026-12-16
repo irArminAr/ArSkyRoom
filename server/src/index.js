@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { cleanupRoomAssets, registerMeetingFeatureRoutes } from './features.js';
 import { getRoomRole } from './permissions.js';
+import { createRegistrationQueue, normalizeUsername } from './registration.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -26,6 +27,7 @@ const roomService = new RoomServiceClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIV
 
 let store = { users: [], rooms: [] };
 let writeQueue = Promise.resolve();
+const runRegistration = createRegistrationQueue();
 
 async function initStore() {
   await mkdir(DATA_DIR, { recursive: true });
@@ -50,6 +52,8 @@ async function initStore() {
       // Existing random room codes remain valid; new rooms use their chosen address as code.
       lastActivityAt: room.lastActivityAt || room.createdAt || new Date().toISOString(),
       adminUserIds: Array.isArray(room.adminUserIds) ? room.adminUserIds : [],
+      bannedUserIds: Array.isArray(room.bannedUserIds) ? room.bannedUserIds : [],
+      moderationLog: Array.isArray(room.moderationLog) ? room.moderationLog : [],
       permissionRequests: Array.isArray(room.permissionRequests) ? room.permissionRequests : [],
       mediaGrantsByIdentity: room.mediaGrantsByIdentity && typeof room.mediaGrantsByIdentity === 'object' ? room.mediaGrantsByIdentity : {},
       presentations: Array.isArray(room.presentations) ? room.presentations : [],
@@ -78,6 +82,8 @@ function persistStore() {
 
 const app = express();
 app.disable('x-powered-by');
+// Railway terminates the public connection in one trusted proxy hop.
+app.set('trust proxy', 1);
 app.use(helmet({ crossOriginEmbedderPolicy: false }));
 app.use(cors({ origin: (process.env.FRONTEND_ORIGIN || 'http://localhost:5173').split(',').map((v) => v.trim()), credentials: false }));
 app.use(express.json({
@@ -112,10 +118,6 @@ function auth(required = true) {
 function requireAdmin(req, res, next) {
   if (req.user?.role !== 'admin') return res.status(403).json({ error: 'دسترسی مدیر لازم است.' });
   next();
-}
-
-function normalizeUsername(value) {
-  return String(value || '').normalize('NFKC').trim().toLocaleLowerCase('en-US');
 }
 
 function normalizeRoomAddress(value) {
@@ -191,18 +193,28 @@ app.post('/api/auth/register', asyncRoute(async (req, res) => {
   }
   if (password.length < 8) return res.status(400).json({ error: 'رمز عبور باید حداقل ۸ نویسه باشد.' });
   if (password !== confirmPassword) return res.status(400).json({ error: 'تکرار رمز عبور با رمز اصلی یکسان نیست.' });
-  if (store.users.some((user) => user.username === username)) {
-    return res.status(409).json({ error: 'این نام کاربری قبلاً ثبت شده است.' });
-  }
-  const passwordHash = await bcrypt.hash(password, 12);
-  const user = {
-    id: randomUUID(), username, passwordHash,
-    role: store.users.length === 0 ? 'admin' : 'default',
-    createdAt: new Date().toISOString(),
-  };
-  store.users.push(user);
-  await persistStore();
-  res.status(201).json({ token: signToken(user), user: safeUser(user) });
+
+  await runRegistration(async () => {
+    // The check, password hash and insert are serialized so simultaneous requests
+    // cannot register the same normalized username with different passwords.
+    if (store.users.some((user) => normalizeUsername(user.username) === username)) {
+      return res.status(409).json({ error: 'این نام کاربری قبلاً ثبت شده است. با همان حساب وارد شوید.' });
+    }
+    const passwordHash = await bcrypt.hash(password, 12);
+    const user = {
+      id: randomUUID(), username, passwordHash,
+      role: store.users.length === 0 ? 'admin' : 'default',
+      createdAt: new Date().toISOString(),
+    };
+    store.users.push(user);
+    try {
+      await persistStore();
+    } catch (error) {
+      store.users = store.users.filter((entry) => entry.id !== user.id);
+      throw error;
+    }
+    return res.status(201).json({ token: signToken(user), user: safeUser(user) });
+  });
 }));
 
 app.post('/api/auth/login', asyncRoute(async (req, res) => {
@@ -222,7 +234,7 @@ app.get('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const rooms = store.rooms
     .filter((room) => room.ownerId === req.user.id || room.visibility === 'public')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .map(({ livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, ...room }) => room);
+    .map(({ livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, bannedUserIds, moderationLog, ...room }) => room);
   res.json({ rooms });
 }));
 
@@ -249,7 +261,7 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const room = {
     id, code: address, address, title, description, maxParticipants, visibility,
     ownerId: req.user.id, ownerName: req.user.username,
-    adminUserIds: [], permissionRequests: [], mediaGrantsByIdentity: {},
+    adminUserIds: [], bannedUserIds: [], moderationLog: [], permissionRequests: [], mediaGrantsByIdentity: {},
     livekitRoomName: `arskyroom-${id}`,
     createdAt: now, lastActivityAt: now,
   };
@@ -272,7 +284,7 @@ app.get('/api/rooms/:code', auth(), (req, res) => {
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
   // Internal permission and identity maps are never exposed in the room payload.
-  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, ...publicRoom } = room;
+  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, bannedUserIds, moderationLog, ...publicRoom } = room;
   res.json({ room: publicRoom });
 });
 
@@ -280,6 +292,7 @@ app.post('/api/rooms/:code/token', auth(), asyncRoute(async (req, res) => {
   const requestedAddress = normalizeRoomAddress(req.params.code);
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
+  if ((room.bannedUserIds || []).includes(req.user.id)) return res.status(403).json({ error: 'دسترسی شما به این جلسه توسط مالک مسدود شده است.' });
   const inviteCode = normalizeRoomAddress(req.body?.inviteCode || '');
   if (room.visibility === 'private' && room.ownerId !== req.user.id && inviteCode !== normalizeRoomAddress(room.address || room.code)) {
     return res.status(403).json({ error: 'برای ورود به این اتاق به لینک دعوت نیاز دارید.' });

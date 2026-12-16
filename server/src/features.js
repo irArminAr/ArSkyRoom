@@ -184,6 +184,95 @@ export function registerMeetingFeatureRoutes(app, {
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
 
+  app.get('/api/rooms/:code/bans', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط مالک جلسه می‌تواند فهرست مسدودها را ببیند.' });
+    const banned = (room.bannedUserIds || []).map((id) => store.users.find((entry) => entry.id === id))
+      .filter(Boolean)
+      .map((entry) => ({ id: entry.id, username: entry.username }));
+    res.json({ banned });
+  }));
+
+  app.post('/api/rooms/:code/participants/:userId/moderation', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomOwner(room, req.user)) return res.status(403).json({ error: 'فقط مالک جلسه اجازه مدیریت کامل شرکت‌کنندگان را دارد.' });
+
+    const target = store.users.find((entry) => entry.id === req.params.userId);
+    if (!target) return res.status(404).json({ error: 'کاربر پیدا نشد.' });
+    if (target.id === room.ownerId || target.id === req.user.id) {
+      return res.status(409).json({ error: 'مالک جلسه را نمی‌توان از این بخش محدود کرد.' });
+    }
+
+    const action = String(req.body?.action || '');
+    const allowedActions = new Set(['ban', 'unban', 'kick', 'mute_microphone', 'mute_camera']);
+    if (!allowedActions.has(action)) return res.status(400).json({ error: 'عملیات مدیریت معتبر نیست.' });
+
+    room.bannedUserIds ||= [];
+    room.moderationLog ||= [];
+    const participants = await roomService.listParticipants(room.livekitRoomName);
+    const targetParticipants = participants.filter((participant) => metadataFor(participant).userId === target.id);
+
+    if (action === 'unban') {
+      room.bannedUserIds = room.bannedUserIds.filter((id) => id !== target.id);
+      room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
+      await persistStore();
+      return res.json({ action, username: target.username, unbanned: true });
+    }
+
+    if (action === 'ban' || action === 'kick') {
+      if (action === 'ban' && !room.bannedUserIds.includes(target.id)) {
+        room.bannedUserIds.push(target.id);
+      }
+      room.permissionRequests ||= [];
+      for (const request of room.permissionRequests) {
+        if (request.targetUserId === target.id && (request.status === 'pending' || request.status === 'accepted')) {
+          request.status = 'revoked';
+          request.respondedAt = new Date().toISOString();
+        }
+      }
+      for (const participant of targetParticipants) {
+        if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
+      }
+      room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
+      await persistStore();
+      let removed = 0;
+      for (const participant of targetParticipants) {
+        try {
+          await roomService.removeParticipant(room.livekitRoomName, participant.identity);
+          removed += 1;
+        } catch (error) {
+          console.warn(`Could not remove participant ${participant.identity} from room ${room.code}:`, error.message);
+        }
+      }
+      return res.json({ action, username: target.username, removed, banned: action === 'ban' });
+    }
+
+    const wantedSource = action === 'mute_microphone' ? 2 : 1;
+    let mutedTracks = 0;
+    for (const participant of targetParticipants) {
+      const tracks = Array.isArray(participant.tracks) ? participant.tracks : [];
+      for (const track of tracks) {
+        const source = track.source;
+        const sourceName = String(source || '').toLowerCase();
+        const matchesSource = Number(source) === wantedSource ||
+          (wantedSource === 2 && sourceName.includes('microphone')) ||
+          (wantedSource === 1 && sourceName.includes('camera'));
+        const trackSid = track.sid || track.trackSid;
+        if (!matchesSource || !trackSid) continue;
+        await roomService.mutePublishedTrack(room.livekitRoomName, participant.identity, trackSid, true);
+        mutedTracks += 1;
+      }
+    }
+    if (!mutedTracks) {
+      return res.status(409).json({ error: action === 'mute_microphone' ? 'این کاربر در حال حاضر میکروفون منتشرشده‌ای ندارد.' : 'این کاربر در حال حاضر دوربین منتشرشده‌ای ندارد.' });
+    }
+    room.moderationLog.push({ action, targetUserId: target.id, byUserId: req.user.id, createdAt: new Date().toISOString() });
+    await persistStore();
+    res.json({ action, username: target.username, mutedTracks });
+  }));
+
 
   app.get('/api/rooms/:code/permission-requests', auth(), asyncRoute(async (req, res) => {
     const room = roomFor(store, req.params.code);
@@ -403,20 +492,28 @@ export function registerMeetingFeatureRoutes(app, {
         if (event.event === 'participant_joined') {
           const participant = event.participant || {};
           const participantMetadata = metadataFor(participant);
-          const sid = participant.sid || participant.identity || randomUUID();
-          const exists = store.attendance.some((entry) => entry.roomId === room.id && entry.participantSid === sid && !entry.leftAt);
-          if (!exists) {
-            store.attendance.push({
-              id: randomUUID(),
-              roomId: room.id,
-              participantSid: sid,
-              identity: participant.identity || sid,
-              userId: participantMetadata.userId || null,
-              username: participantMetadata.username || participant.name || participant.identity || 'مهمان',
-              joinedAt: eventTime,
-              leftAt: null,
-              durationSeconds: null,
+          const banned = (room.bannedUserIds || []).includes(participantMetadata.userId);
+          if (banned && participant.identity) {
+            // A previously issued token cannot bypass a room ban: disconnect on the LiveKit join event.
+            void roomService.removeParticipant(room.livekitRoomName, participant.identity).catch((error) => {
+              console.warn(`Could not enforce room ban for ${participant.identity}:`, error.message);
             });
+          } else {
+            const sid = participant.sid || participant.identity || randomUUID();
+            const exists = store.attendance.some((entry) => entry.roomId === room.id && entry.participantSid === sid && !entry.leftAt);
+            if (!exists) {
+              store.attendance.push({
+                id: randomUUID(),
+                roomId: room.id,
+                participantSid: sid,
+                identity: participant.identity || sid,
+                userId: participantMetadata.userId || null,
+                username: participantMetadata.username || participant.name || participant.identity || 'مهمان',
+                joinedAt: eventTime,
+                leftAt: null,
+                durationSeconds: null,
+              });
+            }
           }
         }
 

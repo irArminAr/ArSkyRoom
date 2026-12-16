@@ -15,6 +15,7 @@ type PermissionKind = 'microphone' | 'camera' | 'screen';
 type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked'; createdAt: string; expiresAt: string };
 type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: PermissionRequest[] };
 type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default' };
+type BannedUser = { id: string; username: string };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
   id: string;
@@ -87,6 +88,7 @@ export function MeetingWorkspace({
   const [permissionMessage, setPermissionMessage] = useState('');
   const [permissionError, setPermissionError] = useState('');
   const [closing, setClosing] = useState(false);
+  const [bannedUsers, setBannedUsers] = useState<BannedUser[]>([]);
   useEffect(() => {
     setLocalRole(role);
   }, [role]);
@@ -121,6 +123,56 @@ export function MeetingWorkspace({
 
   const isOwner = localRole === 'owner' || meetingRoom.ownerId === user.id;
   const isModerator = isOwner || localRole === 'admin';
+
+  const refreshBans = useCallback(async () => {
+    if (!isOwner) return;
+    const result = await api<{ banned: BannedUser[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
+    setBannedUsers(result.banned || []);
+  }, [code, isOwner]);
+
+  useEffect(() => {
+    if (!isOwner) {
+      setBannedUsers([]);
+      return;
+    }
+    let alive = true;
+    const poll = async () => {
+      try {
+        const result = await api<{ banned: BannedUser[] }>(`/api/rooms/${encodeURIComponent(code)}/bans`);
+        if (alive) setBannedUsers(result.banned || []);
+      } catch (error) {
+        if (alive) setPermissionError(error instanceof Error ? error.message : 'فهرست مسدودها دریافت نشد.');
+      }
+    };
+    void poll();
+    const timer = window.setInterval(poll, 6000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [code, isOwner]);
+
+  async function moderateUser(userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'mute_camera') {
+    if (!isOwner || !userId) return;
+    if (action === 'ban' && !window.confirm(`آیا می‌خواهید ${username} را از این جلسه مسدود کنید؟`)) return;
+    if (action === 'kick' && !window.confirm(`آیا می‌خواهید ${username} را موقتاً از جلسه خارج کنید؟`)) return;
+    setPermissionError('');
+    setPermissionMessage('');
+    try {
+      const result = await api<{ action: string; removed?: number; mutedTracks?: number }>(`/api/rooms/${encodeURIComponent(code)}/participants/${encodeURIComponent(userId)}/moderation`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      const messages: Record<string, string> = {
+        ban: `${username} از این جلسه مسدود شد.`,
+        unban: `محدودیت ${username} برداشته شد.`,
+        kick: `${username} از جلسه خارج شد.`,
+        mute_microphone: `میکروفون ${username} بی‌صدا شد.`,
+        mute_camera: `دوربین ${username} خاموش شد.`,
+      };
+      setPermissionMessage(messages[action] || 'عملیات انجام شد.');
+      await refreshBans().catch(() => {});
+    } catch (error) {
+      setPermissionError(error instanceof Error ? error.message : 'عملیات مدیریت شرکت‌کننده انجام نشد.');
+    }
+  }
   const hasAcceptedPermission = (permission: PermissionKind) => requests.incoming.some((request) =>
     request.permission === permission &&
     request.status === 'accepted' &&
@@ -274,6 +326,8 @@ export function MeetingWorkspace({
           onRequest={sendPermissionRequest}
           onRespond={respondToPermission}
           onChangeRole={changeParticipantRole}
+          bannedUsers={bannedUsers}
+          onModerate={moderateUser}
           message={permissionMessage}
           error={permissionError}
         />}
@@ -307,6 +361,8 @@ function ParticipantsPane({
   onRequest,
   onRespond,
   onChangeRole,
+  bannedUsers,
+  onModerate,
   message,
   error,
 }: {
@@ -318,6 +374,8 @@ function ParticipantsPane({
   onRequest: (target: RoomParticipant, permission: PermissionKind) => void;
   onRespond: (request: PermissionRequest, accepted: boolean) => void;
   onChangeRole: (target: RoomParticipant) => void;
+  bannedUsers: BannedUser[];
+  onModerate: (userId: string, username: string, action: 'ban' | 'unban' | 'kick' | 'mute_microphone' | 'mute_camera') => void;
   message: string;
   error: string;
 }) {
@@ -353,7 +411,12 @@ function ParticipantsPane({
             <button className="tool-chip" onClick={() => onRequest(person, 'camera')}><Video size={13}/> درخواست اجازه دوربین</button>
             <button className="tool-chip" onClick={() => onRequest(person, 'screen')}><MonitorUp size={13}/> درخواست اشتراک صفحه</button>
           </div>}
-          {isOwner && person.userId && person.role !== 'owner' && expanded && <div className="participant-action-menu">
+          {isOwner && person.userId && person.role !== 'owner' && expanded && <div className="participant-action-menu owner-controls">
+            <b className="participant-menu-hint">کنترل‌های مالک جلسه</b>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'mute_microphone')}><Mic size={13}/> بی‌صدا کردن میکروفون</button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'mute_camera')}><Video size={13}/> خاموش‌کردن دوربین</button>
+            <button className="tool-chip" onClick={() => onModerate(person.userId, person.name, 'kick')}><X size={13}/> خروج موقت از جلسه</button>
+            <button className="tool-chip danger-chip" onClick={() => onModerate(person.userId, person.name, 'ban')}><ShieldCheck size={13}/> مسدودکردن از جلسه</button>
             <button className="tool-chip role-chip" onClick={() => onChangeRole(person)}>
               <UserCog size={13}/>{person.role === 'admin' ? 'برداشتن نقش مدیر' : 'ارتقای کاربر به مدیر'}
             </button>
@@ -361,6 +424,13 @@ function ParticipantsPane({
         </article>;
       })}
     </div>}
+    {isOwner && bannedUsers.length > 0 && <section className="permission-outgoing banned-users">
+      <div className="tool-section-title"><b>کاربران مسدودشده</b><span>{bannedUsers.length} نفر</span></div>
+      {bannedUsers.map(person => <div className="permission-outgoing-row" key={person.id}>
+        <span>{person.username}</span>
+        <button className="text-button" onClick={() => onModerate(person.id, person.username, 'unban')}>رفع مسدودی</button>
+      </div>)}
+    </section>}
     {recentOutgoing.length > 0 && <section className="permission-outgoing">
       <div className="tool-section-title"><b>درخواست‌های ارسال‌شده</b><span>{recentOutgoing.length} مورد</span></div>
       {recentOutgoing.map(request => <div className="permission-outgoing-row" key={request.id}>

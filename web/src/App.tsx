@@ -126,21 +126,88 @@ function Meeting({ user }: { user: User }) {
   const { code = '' } = useParams();
   const [details, setDetails] = useState<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room } | null>(null);
   const [error, setError] = useState('');
+  const [connectionError, setConnectionError] = useState('');
+  const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
+  const [connectionAttempt, setConnectionAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const nav = useNavigate();
+
+  async function fetchMeetingDetails() {
+    const { room } = await api<{ room: Room }>(`/api/rooms/${encodeURIComponent(code)}`);
+    const result = await api<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room }>(
+      `/api/rooms/${encodeURIComponent(code)}/token`,
+      { method: 'POST', body: JSON.stringify({ inviteCode: code }) }
+    );
+    return { ...result, room };
+  }
+
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const { room } = await api<{ room: Room }>(`/api/rooms/${encodeURIComponent(code)}`);
-        const result = await api<{ token: string; serverUrl: string; role: 'owner' | 'admin' | 'default'; room: Room }>(`/api/rooms/${encodeURIComponent(code)}/token`, { method: 'POST', body: JSON.stringify({ inviteCode: code }) });
-        if (alive) setDetails({ ...result, room });
-      } catch (e) { if (alive) setError(e instanceof Error ? e.message : 'ورود به جلسه ممکن نشد.'); }
+        const next = await fetchMeetingDetails();
+        if (alive) {
+          setDetails(next);
+          setConnectionState('connecting');
+          setError('');
+        }
+      } catch (e) {
+        if (alive) setError(e instanceof Error ? e.message : 'ورود به جلسه ممکن نشد.');
+      }
     })();
     return () => { alive = false; };
   }, [code]);
+
+  async function retryConnection() {
+    if (retrying) return;
+    setRetrying(true);
+    setConnectionError('');
+    setConnectionState('connecting');
+    try {
+      const next = await fetchMeetingDetails();
+      setDetails(next);
+      setConnectionAttempt(value => value + 1);
+    } catch (e) {
+      setConnectionError(e instanceof Error ? e.message : 'گرفتن توکن تازه برای ورود ناموفق بود.');
+      setConnectionState('disconnected');
+    } finally {
+      setRetrying(false);
+    }
+  }
+
   if (error) return <div className="meeting-state"><h2>ورود به جلسه ممکن نشد</h2><p>{error}</p><button className="btn btn-primary" onClick={() => nav('/dashboard')}>بازگشت به پیشخوان</button></div>;
-  if (!details) return <div className="meeting-state">در حال اتصال به جلسه…</div>;
-  return <main className="meeting-page"><header><Brand/><div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username} · نقش: {details.role === 'owner' ? 'مالک' : details.role === 'admin' ? 'مدیر جلسه' : 'پیش‌فرض'}</small></div><button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button></header><div className="livekit-wrap"><LiveKitRoom token={details.token} serverUrl={details.serverUrl} connect onDisconnected={() => nav('/dashboard')}><Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}><MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}><VideoConference /></MeetingWorkspace></Suspense></LiveKitRoom></div></main>;
+  if (!details) return <div className="meeting-state">در حال آماده‌سازی اتصال جلسه…</div>;
+  return <main className="meeting-page">
+    <header>
+      <Brand/>
+      <div><b>{details.room.title}</b><small>شرکت‌کننده: {user.username} · نقش: {details.role === 'owner' ? 'مالک' : details.role === 'admin' ? 'مدیر جلسه' : 'پیش‌فرض'}</small></div>
+      <button className="btn btn-danger" onClick={() => nav('/dashboard')}><DoorOpen size={16}/> خروج از جلسه</button>
+    </header>
+    <div className="livekit-wrap">
+      <LiveKitRoom
+        key={connectionAttempt}
+        token={details.token}
+        serverUrl={details.serverUrl}
+        connect
+        onConnected={() => { setConnectionState('connected'); setConnectionError(''); }}
+        onError={(cause) => { setConnectionState('disconnected'); setConnectionError(cause.message || 'اتصال به سرور تماس برقرار نشد.'); }}
+        onDisconnected={(reason) => {
+          setConnectionState('disconnected');
+          setConnectionError(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.');
+        }}
+      >
+        <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
+          <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}>
+            <VideoConference />
+          </MeetingWorkspace>
+        </Suspense>
+      </LiveKitRoom>
+    </div>
+    {connectionState !== 'connected' && <div className="meeting-connection-banner">
+      <div><b>{connectionState === 'connecting' ? 'در حال اتصال به جلسه' : 'اتصال به جلسه برقرار نشد'}</b><span>{connectionError || 'در حال برقراری ارتباط امن و رسانه‌ای…'}</span></div>
+      {connectionState === 'disconnected' && <button className="btn btn-primary" onClick={retryConnection} disabled={retrying}>{retrying ? 'در حال تلاش…' : 'تلاش دوباره'}</button>}
+    </div>}
+  </main>;
 }
 
 function Admin() {
