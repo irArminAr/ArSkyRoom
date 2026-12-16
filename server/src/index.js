@@ -225,7 +225,8 @@ app.get('/api/rooms', auth(), asyncRoute(async (req, res) => {
   await removeInactiveRooms();
   const rooms = store.rooms
     .filter((room) => room.ownerId === req.user.id || room.visibility === 'public')
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(({ livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, ...room }) => room);
   res.json({ rooms });
 }));
 
@@ -275,7 +276,7 @@ app.get('/api/rooms/:code', auth(), (req, res) => {
   const room = store.rooms.find((entry) => normalizeRoomAddress(entry.address || entry.code) === requestedAddress);
   if (!room) return res.status(404).json({ error: 'اتاق موردنظر پیدا نشد.' });
   // Internal permission and identity maps are never exposed in the room payload.
-  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, ...publicRoom } = room;
+  const { livekitRoomName, permissionRequests, mediaGrantsByIdentity, adminUserIds, ...publicRoom } = room;
   res.json({ room: publicRoom });
 });
 
@@ -328,6 +329,7 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
       metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole }),
       permission: { canPublish: nextRole === 'admin', canSubscribe: true, canPublishData: true },
     });
+    if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
   }
   await persistStore();
   res.json({ userId: target.id, role: nextRole });
