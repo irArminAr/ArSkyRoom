@@ -381,40 +381,102 @@ app.put('/api/rooms/:code/roles/:userId', auth(), asyncRoute(async (req, res) =>
   if (target.id === room.ownerId) return res.status(409).json({ error: 'نقش مالک جلسه قابل تغییر نیست.' });
   const nextRole = req.body?.role === 'admin' ? 'admin' : req.body?.role === 'default' ? 'default' : null;
   if (!nextRole) return res.status(400).json({ error: 'نقش باید admin یا default باشد.' });
-  const admins = new Set(room.adminUserIds || []);
-  if (nextRole === 'admin') admins.add(target.id);
-  else admins.delete(target.id);
-  room.adminUserIds = [...admins];
-  room.mediaGrantsByUserId ||= {};
-  room.mediaRestrictionsByUserId ||= {};
-  if (nextRole === 'default') delete room.mediaGrantsByUserId[target.id];
-  const liveParticipants = await roomService.listParticipants(room.livekitRoomName);
+
+  const previousAdminIds = [...(room.adminUserIds || [])];
+  const previousUserGrantExists = Object.hasOwn(room.mediaGrantsByUserId || {}, target.id);
+  const previousUserGrant = [...(room.mediaGrantsByUserId?.[target.id] || [])];
+  const previousIdentityGrants = { ...(room.mediaGrantsByIdentity || {}) };
+  const previousRequests = (room.permissionRequests || []).map((request) => ({
+    request,
+    status: request.status,
+    respondedAt: request.respondedAt,
+  }));
+  const participants = await roomService.listParticipants(room.livekitRoomName);
+  const targetParticipants = participants.filter((participant) => {
+    try { return JSON.parse(participant.metadata || '{}').userId === target.id; }
+    catch { return false; }
+  });
+  const nextAdminIds = new Set(previousAdminIds);
+  if (nextRole === 'admin') nextAdminIds.add(target.id);
+  else nextAdminIds.delete(target.id);
+
+  const policyRoom = {
+    ...room,
+    adminUserIds: [...nextAdminIds],
+    mediaGrantsByUserId: { ...(room.mediaGrantsByUserId || {}) },
+  };
+  if (nextRole === 'default') delete policyRoom.mediaGrantsByUserId[target.id];
+  const nextPolicy = getRoomPublishPolicy(policyRoom, target);
+  const previousRole = getRoomRole(room, target);
+  const previousPolicy = getRoomPublishPolicy(room, target);
   const changedAt = new Date().toISOString();
-  for (const participant of liveParticipants) {
-    let metadata = {};
-    try { metadata = JSON.parse(participant.metadata || '{}'); } catch { metadata = {}; }
-    if (metadata.userId !== target.id) continue;
-    await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
-      metadata: JSON.stringify({ userId: target.id, username: target.username, role: nextRole, accountRole: target.role }),
-      permission: {
-        ...getRoomPublishPolicy(room, target),
-        canSubscribe: true,
-        canPublishData: true,
-      },
-    });
-    if (room.mediaGrantsByIdentity) delete room.mediaGrantsByIdentity[participant.identity];
-  }
-  room.permissionRequests ||= [];
-  for (const request of room.permissionRequests) {
-    if (
-      (request.targetUserId === target.id || request.requesterUserId === target.id) &&
-      (request.status === 'pending' || request.status === 'accepted')
-    ) {
-      request.status = 'revoked';
-      request.respondedAt = changedAt;
+  const updatedParticipants = [];
+
+  try {
+    for (const participant of targetParticipants) {
+      await roomService.updateParticipant(room.livekitRoomName, participant.identity, {
+        metadata: JSON.stringify({
+          userId: target.id,
+          username: target.username,
+          role: nextRole,
+          accountRole: target.role,
+        }),
+        permission: {
+          ...nextPolicy,
+          canSubscribe: true,
+          canPublishData: true,
+        },
+      });
+      updatedParticipants.push(participant);
     }
+
+    room.adminUserIds = [...nextAdminIds];
+    room.mediaGrantsByUserId ||= {};
+    room.mediaRestrictionsByUserId ||= {};
+    if (nextRole === 'default') delete room.mediaGrantsByUserId[target.id];
+    room.mediaGrantsByIdentity ||= {};
+    for (const participant of targetParticipants) delete room.mediaGrantsByIdentity[participant.identity];
+
+    room.permissionRequests ||= [];
+    for (const request of room.permissionRequests) {
+      if (
+        (request.targetUserId === target.id || request.requesterUserId === target.id) &&
+        (request.status === 'pending' || request.status === 'accepted')
+      ) {
+        request.status = 'revoked';
+        request.respondedAt = changedAt;
+      }
+    }
+    await persistStore();
+  } catch (error) {
+    room.adminUserIds = previousAdminIds;
+    room.mediaGrantsByUserId ||= {};
+    if (previousUserGrantExists) room.mediaGrantsByUserId[target.id] = previousUserGrant;
+    else delete room.mediaGrantsByUserId[target.id];
+    room.mediaGrantsByIdentity = previousIdentityGrants;
+    for (const saved of previousRequests) {
+      saved.request.status = saved.status;
+      saved.request.respondedAt = saved.respondedAt;
+    }
+
+    await Promise.allSettled(updatedParticipants.map((participant) =>
+      roomService.updateParticipant(room.livekitRoomName, participant.identity, {
+        metadata: JSON.stringify({
+          userId: target.id,
+          username: target.username,
+          role: previousRole,
+          accountRole: target.role,
+        }),
+        permission: {
+          ...previousPolicy,
+          canSubscribe: true,
+          canPublishData: true,
+        },
+      })
+    ));
+    throw error;
   }
-  await persistStore();
+
   res.json({ userId: target.id, role: nextRole });
 }));
 
