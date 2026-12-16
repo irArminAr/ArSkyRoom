@@ -10,7 +10,7 @@ import {
   S3Upload,
   WebhookReceiver,
 } from 'livekit-server-sdk';
-import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand, HeadBucketCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -141,6 +141,14 @@ export function registerMeetingFeatureRoutes(app, {
 
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
+
+  app.get('/api/health/recording', asyncRoute(async (_req, res) => {
+    const config = getS3Config();
+    await egressClient.listEgress({});
+    const s3 = createS3Client(config);
+    await s3.send(new HeadBucketCommand({ Bucket: config.bucket }));
+    res.json({ status: 'ready', egress: 'connected', storage: 'connected' });
+  }));
 
   const upload = multer({
     storage: multer.memoryStorage(),
