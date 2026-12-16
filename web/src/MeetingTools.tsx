@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent, PointerEvent, ReactNode } from 'react';
-import { useParticipants, useRoomContext } from '@livekit/components-react';
-import { RoomEvent } from 'livekit-client';
+import type { FormEvent, PointerEvent } from 'react';
+import { GridLayout, ParticipantTile, RoomAudioRenderer, useChat, useLocalParticipant, useParticipants, useRoomContext, useTracks } from '@livekit/components-react';
+import { RoomEvent, Track } from 'livekit-client';
 import { PptxViewer } from '@meshesha/pptxjs/react';
 import {
   Activity, ArrowLeft, ArrowRight, BookOpen, Check, ChevronLeft, ChevronRight,
@@ -10,12 +10,13 @@ import {
 } from 'lucide-react';
 import { api, apiBlob, Room, User } from './api';
 
-type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | 'participants' | null;
+type ToolName = 'whiteboard' | 'presentations' | 'recordings' | 'attendance' | 'participants' | 'chat' | 'files' | null;
 type PermissionKind = 'microphone' | 'camera' | 'screen';
 type PermissionRequest = { id: string; targetIdentity: string; requesterName: string; targetName?: string; permission: PermissionKind; status: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked'; createdAt: string; expiresAt: string };
 type PermissionRequestState = { incoming: PermissionRequest[]; outgoing: PermissionRequest[] };
 type RoomParticipant = { identity: string; name: string; userId: string; role: 'owner' | 'admin' | 'default' };
 type BannedUser = { id: string; username: string };
+type MediaFile = { id: string; name: string; kind: 'image' | 'video' | 'audio' | 'document'; mimeType: string; size: number; createdAt: string; createdBy: string };
 type Point = { x: number; y: number };
 type WhiteboardStroke = {
   id: string;
@@ -66,18 +67,228 @@ async function publishRoomMessage(room: ReturnType<typeof useRoomContext>, topic
   await room.localParticipant.publishData(payload, { reliable: true, topic });
 }
 
+
+function SkyroomStage({
+  user,
+  canUseMicrophone,
+  canUseCamera,
+  canUseScreenShare,
+  onOpenChat,
+  onLeave,
+  onError,
+}: {
+  user: User;
+  canUseMicrophone: boolean;
+  canUseCamera: boolean;
+  canUseScreenShare: boolean;
+  onOpenChat: () => void;
+  onLeave: () => void;
+  onError: (message: string) => void;
+}) {
+  const room = useRoomContext();
+  const participants = useParticipants();
+  const { localParticipant, isMicrophoneEnabled, isCameraEnabled, isScreenShareEnabled } = useLocalParticipant();
+  const tracks = useTracks([
+    { source: Track.Source.Camera, withPlaceholder: true },
+    { source: Track.Source.ScreenShare, withPlaceholder: false },
+  ], { onlySubscribed: false });
+  const [busy, setBusy] = useState(false);
+
+  async function toggleMedia(source: 'microphone' | 'camera' | 'screen') {
+    if (busy) return;
+    if (source === 'microphone' && !canUseMicrophone) return;
+    if (source === 'camera' && !canUseCamera) return;
+    if (source === 'screen' && !canUseScreenShare) return;
+    setBusy(true);
+    try {
+      if (source === 'microphone') await localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled);
+      if (source === 'camera') await localParticipant.setCameraEnabled(!isCameraEnabled);
+      if (source === 'screen') await localParticipant.setScreenShareEnabled(!isScreenShareEnabled, { audio: true });
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'فعال‌سازی رسانه انجام نشد.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="skyroom-stage">
+    <div className="skyroom-stage-heading">
+      <div className="skyroom-stage-live"><span/> جلسه زنده <i>•</i> {participants.length} شرکت‌کننده</div>
+      <div className="skyroom-stage-user">شما: <b>{user.username}</b></div>
+    </div>
+    <div className="skyroom-stage-grid">
+      {tracks.length > 0
+        ? <GridLayout tracks={tracks} className="arskyroom-video-grid"><ParticipantTile /></GridLayout>
+        : <div className="skyroom-stage-empty"><Video size={34}/><b>در انتظار تصویر شرکت‌کنندگان</b><span>با فعال شدن دوربین، تصویر افراد در این بخش نمایش داده می‌شود.</span></div>}
+    </div>
+    <RoomAudioRenderer />
+    <div className="skyroom-room-controls">
+      <button type="button" className={isMicrophoneEnabled ? 'room-media-button' : 'room-media-button off'} disabled={!canUseMicrophone || busy} onClick={() => void toggleMedia('microphone')} title={canUseMicrophone ? 'میکروفون' : 'برای فعال‌سازی باید درخواست را بپذیرید'}>
+        <Mic size={17}/><span>{isMicrophoneEnabled ? 'میکروفون روشن' : 'میکروفون خاموش'}</span>
+      </button>
+      <button type="button" className={isCameraEnabled ? 'room-media-button' : 'room-media-button off'} disabled={!canUseCamera || busy} onClick={() => void toggleMedia('camera')} title={canUseCamera ? 'دوربین' : 'برای فعال‌سازی باید درخواست را بپذیرید'}>
+        <Video size={17}/><span>{isCameraEnabled ? 'دوربین روشن' : 'دوربین خاموش'}</span>
+      </button>
+      <button type="button" className={isScreenShareEnabled ? 'room-media-button selected' : 'room-media-button'} disabled={!canUseScreenShare || busy} onClick={() => void toggleMedia('screen')} title={canUseScreenShare ? 'اشتراک صفحه' : 'برای فعال‌سازی باید درخواست را بپذیرید'}>
+        <MonitorUp size={17}/><span>{isScreenShareEnabled ? 'توقف اشتراک' : 'اشتراک صفحه'}</span>
+      </button>
+      <button type="button" className="room-media-button" onClick={onOpenChat}><BookOpen size={17}/><span>گفتگو</span></button>
+      <button type="button" className="room-media-button leave-room" onClick={onLeave}><DoorOpen size={17}/><span>خروج</span></button>
+    </div>
+  </section>;
+}
+
+function ChatPane({ user }: { user: User }) {
+  const { chatMessages, send, isSending } = useChat();
+  const { localParticipant } = useLocalParticipant();
+  const [draft, setDraft] = useState('');
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = listRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [chatMessages.length]);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const message = draft.trim();
+    if (!message || isSending) return;
+    try {
+      await send(message);
+      setDraft('');
+    } catch {
+      // The room connection banner reports media/session connectivity; retain the draft on send failure.
+    }
+  }
+
+  return <div className="tool-pane skyroom-chat-pane">
+    <div className="skyroom-chat-intro"><b>گفتگوی جلسه</b><span>پیام‌ها به‌صورت زنده برای افراد حاضر ارسال می‌شوند.</span></div>
+    <div className="skyroom-chat-messages" ref={listRef}>
+      {chatMessages.length === 0 && <div className="empty small-empty">هنوز پیامی ارسال نشده است.</div>}
+      {chatMessages.map((message, index) => {
+        const mine = message.from?.identity === localParticipant.identity;
+        const author = message.from?.name || message.from?.identity || 'شرکت‌کننده';
+        return <article className={mine ? 'skyroom-chat-message mine' : 'skyroom-chat-message'} key={message.id || `${message.timestamp}-${index}`}>
+          <div className="skyroom-chat-message-head"><b>{mine ? user.username : author}</b><time>{new Date(message.timestamp).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}</time></div>
+          <p>{message.message}</p>
+        </article>;
+      })}
+    </div>
+    <form className="skyroom-chat-compose" onSubmit={submit}>
+      <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="پیام خود را بنویسید…" maxLength={2000}/>
+      <button type="submit" className="btn btn-primary" disabled={!draft.trim() || isSending}>{isSending ? 'ارسال…' : 'ارسال'}</button>
+    </form>
+  </div>;
+}
+
+function FilePane({ code, isModerator }: { code: string; isModerator: boolean }) {
+  const [files, setFiles] = useState<MediaFile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
+  const refresh = useCallback(async () => {
+    const result = await api<{ files: MediaFile[] }>(`/api/rooms/${encodeURIComponent(code)}/files`);
+    setFiles(result.files || []);
+  }, [code]);
+
+  useEffect(() => {
+    let alive = true;
+    api<{ files: MediaFile[] }>(`/api/rooms/${encodeURIComponent(code)}/files`)
+      .then(result => { if (alive) setFiles(result.files || []); })
+      .catch(cause => { if (alive) setError(cause instanceof Error ? cause.message : 'دریافت فایل‌ها انجام نشد.'); })
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [code]);
+
+  async function uploadFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const input = form.elements.namedItem('file') as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setError('');
+    setMessage('');
+    try {
+      const body = new FormData();
+      body.append('file', file);
+      await api(`/api/rooms/${encodeURIComponent(code)}/files`, { method: 'POST', body });
+      form.reset();
+      await refresh();
+      setMessage('فایل با موفقیت به جلسه اضافه شد.');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'بارگذاری فایل انجام نشد.');
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function downloadFile(file: MediaFile) {
+    setError('');
+    try {
+      const blob = await apiBlob(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}/download`);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = file.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'دریافت فایل انجام نشد.');
+    }
+  }
+
+  async function removeFile(file: MediaFile) {
+    if (!window.confirm(`فایل «${file.name}» حذف شود؟`)) return;
+    try {
+      await api(`/api/rooms/${encodeURIComponent(code)}/files/${encodeURIComponent(file.id)}`, { method: 'DELETE' });
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'حذف فایل انجام نشد.');
+    }
+  }
+
+  return <div className="tool-pane skyroom-files-pane">
+    <div className="skyroom-files-heading"><b>فایل‌های جلسه</b><span>تصویر، ویدئو، صوت، PDF و PowerPoint</span></div>
+    {isModerator && <form className="skyroom-file-upload" onSubmit={uploadFile}>
+      <input name="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/wav,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" required/>
+      <button className="btn btn-primary" disabled={uploading}>{uploading ? 'در حال بارگذاری…' : 'افزودن فایل'}</button>
+      <small>حداکثر ۵۰ مگابایت برای هر فایل</small>
+    </form>}
+    {error && <div className="error">{error}</div>}
+    {message && <div className="success-message">{message}</div>}
+    {loading ? <div className="empty small-empty">در حال دریافت فایل‌ها…</div>
+      : files.length === 0 ? <div className="empty small-empty">فایلی به این جلسه اضافه نشده است.</div>
+      : <div className="skyroom-file-list">
+        {files.map(file => <article className="skyroom-file-row" key={file.id}>
+          <div className="skyroom-file-kind">{file.kind === 'image' ? <Image size={17}/> : file.kind === 'video' ? <Film size={17}/> : file.kind === 'audio' ? <Music2 size={17}/> : <FileText size={17}/>}</div>
+          <div className="skyroom-file-info"><b>{file.name}</b><small>{formatFileSize(file.size)} · {file.createdBy}</small></div>
+          <button type="button" className="tool-chip" onClick={() => void downloadFile(file)}><Download size={14}/> دریافت</button>
+          {isModerator && <button type="button" className="tool-chip danger-chip" onClick={() => void removeFile(file)}><Trash2 size={14}/> حذف</button>}
+        </article>)}
+      </div>}
+  </div>;
+}
+
+function formatFileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 export function MeetingWorkspace({
   user,
   room: meetingRoom,
   role,
   onClose,
-  children,
 }: {
   user: User;
   room: Room;
   role: 'owner' | 'admin' | 'default';
   onClose: () => void;
-  children: ReactNode;
 }) {
   const room = useRoomContext();
   const liveParticipants = useParticipants();
@@ -279,6 +490,10 @@ export function MeetingWorkspace({
     }
   }
 
+  async function leaveMeeting() {
+    try { await room.disconnect(); } finally { onClose(); }
+  }
+
   async function closeRoom() {
     if (!isOwner || closing) return;
     if (!window.confirm('با بستن جلسه، همه شرکت‌کنندگان قطع می‌شوند و جلسه از فهرست حذف خواهد شد. ادامه می‌دهید؟')) return;
@@ -297,6 +512,8 @@ export function MeetingWorkspace({
     <div className="meeting-tools-bar">
       <div className="meeting-tools-brand"><Radio size={16}/> ابزارهای جلسه</div>
       <button className={activeTool === 'participants' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'participants' ? null : 'participants')}><Users size={16}/> شرکت‌کنندگان{requests.incoming.some(request => request.status === 'pending') ? ' •' : ''}</button>
+      <button className={activeTool === 'chat' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'chat' ? null : 'chat')}><BookOpen size={16}/> گفتگو</button>
+      <button className={activeTool === 'files' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'files' ? null : 'files')}><FileUp size={16}/> فایل‌های جلسه</button>
       <button className={activeTool === 'whiteboard' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'whiteboard' ? null : 'whiteboard')}><PenLine size={16}/> وایت‌برد</button>
       <button className={activeTool === 'presentations' ? 'meeting-tool-btn selected' : 'meeting-tool-btn'} onClick={() => setActiveTool(current => current === 'presentations' ? null : 'presentations')}><Presentation size={16}/> ارائه فایل</button>
       {isOwner && <>
@@ -308,15 +525,27 @@ export function MeetingWorkspace({
       {activeTool && <button className="meeting-tool-close" aria-label="بستن ابزار" onClick={() => setActiveTool(null)}><X size={17}/></button>}
     </div>
     <div className={activeTool ? 'meeting-workspace-body has-panel' : 'meeting-workspace-body'}>
-      <div className="meeting-call-area">{children}</div>
+      <div className="meeting-call-area">
+        <SkyroomStage
+          user={user}
+          canUseMicrophone={canUseMicrophone}
+          canUseCamera={canUseCamera}
+          canUseScreenShare={canUseScreenShare}
+          onOpenChat={() => setActiveTool('chat')}
+          onLeave={leaveMeeting}
+          onError={setPermissionError}
+        />
+      </div>
       {activeTool && <aside className="meeting-tool-panel">
         <header className="meeting-panel-heading">
           <div>
             <small>Ar SkyRoom · {isOwner ? 'مالک' : isModerator ? 'مدیر جلسه' : 'پیش‌فرض'}</small>
-            <h2>{activeTool === 'participants' ? 'شرکت‌کنندگان و مجوزها' : activeTool === 'whiteboard' ? 'وایت‌برد گروهی' : activeTool === 'presentations' ? 'ارائه فایل' : activeTool === 'recordings' ? 'ضبط ابری جلسه' : 'گزارش حضور و غیاب'}</h2>
+            <h2>{activeTool === 'participants' ? 'شرکت‌کنندگان و مجوزها' : activeTool === 'chat' ? 'گفتگوی زنده' : activeTool === 'files' ? 'فایل‌های چندرسانه‌ای' : activeTool === 'whiteboard' ? 'وایت‌برد گروهی' : activeTool === 'presentations' ? 'ارائه فایل' : activeTool === 'recordings' ? 'ضبط ابری جلسه' : 'گزارش حضور و غیاب'}</h2>
           </div>
           <button className="icon-btn" onClick={() => setActiveTool(null)} aria-label="بستن"><X size={16}/></button>
         </header>
+        {activeTool === 'chat' && <ChatPane user={user}/>}
+        {activeTool === 'files' && <FilePane code={code} isModerator={isModerator}/>}
         {activeTool === 'participants' && <ParticipantsPane
           participants={participants}
           incoming={requests.incoming}

@@ -53,6 +53,7 @@ async function initStore() {
       // Existing random room codes remain valid; new rooms use their chosen address as code.
       lastActivityAt: room.lastActivityAt || room.createdAt || new Date().toISOString(),
       adminUserIds: Array.isArray(room.adminUserIds) ? room.adminUserIds : [],
+      mediaFiles: Array.isArray(room.mediaFiles) ? room.mediaFiles : [],
       bannedUserIds: Array.isArray(room.bannedUserIds) ? room.bannedUserIds : [],
       moderationLog: Array.isArray(room.moderationLog) ? room.moderationLog : [],
       permissionRequests: Array.isArray(room.permissionRequests) ? room.permissionRequests : [],
@@ -286,7 +287,7 @@ app.post('/api/rooms', auth(), asyncRoute(async (req, res) => {
   const room = {
     id, code: address, address, title, description, maxParticipants, visibility,
     ownerId: req.user.id, ownerName: req.user.username,
-    adminUserIds: [], bannedUserIds: [], moderationLog: [], permissionRequests: [], mediaGrantsByIdentity: {},
+    adminUserIds: [], bannedUserIds: [], moderationLog: [], permissionRequests: [], mediaGrantsByIdentity: {}, mediaFiles: [],
     livekitRoomName: `arskyroom-${id}`,
     createdAt: now, lastActivityAt: now,
   };

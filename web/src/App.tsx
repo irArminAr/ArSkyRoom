@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { LiveKitRoom, VideoConference } from '@livekit/components-react';
+import { LiveKitRoom } from '@livekit/components-react';
 import { Activity, ArrowLeft, BookOpen, Check, Copy, DoorOpen, Headphones, LockKeyhole, LogOut, MonitorUp, Plus, Radio, ShieldCheck, Sparkles, Users, Video } from 'lucide-react';
 import { api, clearSession, getSavedUser, getToken, Room, saveSession, User } from './api';
 const MeetingWorkspace = lazy(() => import('./MeetingTools').then(module => ({ default: module.MeetingWorkspace })));
@@ -219,9 +219,7 @@ function Meeting({ user }: { user: User }) {
         onDisconnected={(reason) => handleConnectionFailure(reason ? `اتصال جلسه قطع شد: ${String(reason)}` : 'اتصال جلسه قطع شد.', details.relayConfigured)}
       >
         <Suspense fallback={<div className="meeting-tools-loading">در حال بارگذاری ابزارهای جلسه…</div>}>
-          <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')}>
-            <VideoConference />
-          </MeetingWorkspace>
+          <MeetingWorkspace user={user} room={details.room} role={details.role} onClose={() => nav('/dashboard')} />
         </Suspense>
       </LiveKitRoom>
     </div>

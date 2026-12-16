@@ -22,6 +22,10 @@ import { getRoomRole, isRoomModerator, isRoomOwner } from './permissions.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '../data'));
 const PRESENTATION_DIR = path.join(DATA_DIR, 'presentations');
+const MEDIA_FILES_DIR = path.join(DATA_DIR, 'media-files');
+const MAX_ROOM_MEDIA_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_ROOM_MEDIA_TOTAL_BYTES = 200 * 1024 * 1024;
+const MAX_ROOM_MEDIA_FILES = 40;
 const LIVEKIT_URL = process.env.LIVEKIT_URL || 'ws://localhost:7880';
 const LIVEKIT_HTTP_URL = LIVEKIT_URL.replace(/^ws:/, 'http:').replace(/^wss:/, 'https:');
 const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || 'devkey';
@@ -36,6 +40,9 @@ const MAX_WHITEBOARD_POINTS = 300;
 export async function cleanupRoomAssets(roomId, recordings = []) {
   await rm(path.join(PRESENTATION_DIR, roomId), { recursive: true, force: true }).catch((error) => {
     console.warn(`Could not remove presentation files for room ${roomId}:`, error.message);
+  });
+  await rm(path.join(MEDIA_FILES_DIR, roomId), { recursive: true, force: true }).catch((error) => {
+    console.warn(`Could not remove shared media files for room ${roomId}:`, error.message);
   });
 
   if (!recordings.length) return;
@@ -180,6 +187,7 @@ export function registerMeetingFeatureRoutes(app, {
   store.attendance ||= [];
   store.recordings ||= [];
   store.webhookEvents ||= [];
+  for (const room of store.rooms) room.mediaFiles = Array.isArray(room.mediaFiles) ? room.mediaFiles : [];
 
   const egressClient = new EgressClient(LIVEKIT_HTTP_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
   const webhookReceiver = new WebhookReceiver(LIVEKIT_API_KEY, LIVEKIT_API_SECRET);
@@ -594,6 +602,152 @@ export function registerMeetingFeatureRoutes(app, {
     room.whiteboardRevision = Number(room.whiteboardRevision || 0) + 1;
     await persistStore();
     res.json({ cleared: true, revision: room.whiteboardRevision });
+  }));
+
+
+  const allowedRoomMedia = {
+    '.png': { mime: 'image/png', kind: 'image' },
+    '.jpg': { mime: 'image/jpeg', kind: 'image' },
+    '.jpeg': { mime: 'image/jpeg', kind: 'image' },
+    '.webp': { mime: 'image/webp', kind: 'image' },
+    '.gif': { mime: 'image/gif', kind: 'image' },
+    '.mp4': { mime: 'video/mp4', kind: 'video' },
+    '.webm': { mime: 'video/webm', kind: 'video' },
+    '.mp3': { mime: 'audio/mpeg', kind: 'audio' },
+    '.wav': { mime: 'audio/wav', kind: 'audio' },
+    '.pdf': { mime: 'application/pdf', kind: 'document' },
+    '.pptx': { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', kind: 'document' },
+  };
+
+  const mediaUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_ROOM_MEDIA_FILE_BYTES, files: 1 },
+    fileFilter: (_req, file, callback) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const definition = allowedRoomMedia[ext];
+      callback(definition && definition.mime === file.mimetype
+        ? null
+        : new Error('فقط تصویر، ویدئو، صوت، PDF و PPTX با فرمت معتبر پذیرفته می‌شود.'), Boolean(definition && definition.mime === file.mimetype));
+    },
+  });
+
+  function uploadRoomMedia(req, res, next) {
+    mediaUpload.single('file')(req, res, (error) => {
+      if (!error) return next();
+      if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'حداکثر حجم هر فایل ۵۰ مگابایت است.' });
+      return res.status(400).json({ error: error.message || 'بارگذاری فایل انجام نشد.' });
+    });
+  }
+
+  function hasValidRoomMediaSignature(file, extension) {
+    const data = file.buffer;
+    if (extension === '.png') return data.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+    if (extension === '.jpg' || extension === '.jpeg') return data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+    if (extension === '.webp') return data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (extension === '.gif') return ['GIF87a', 'GIF89a'].includes(data.subarray(0, 6).toString('ascii'));
+    if (extension === '.mp4') return data.length >= 12 && data.subarray(4, 8).toString('ascii') === 'ftyp';
+    if (extension === '.webm') return data.subarray(0, 4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3]));
+    if (extension === '.mp3') return data.subarray(0, 3).toString('ascii') === 'ID3' || (data[0] === 0xff && (data[1] & 0xe0) === 0xe0);
+    if (extension === '.wav') return data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WAVE';
+    if (extension === '.pdf') return data.subarray(0, 5).toString('ascii') === '%PDF-';
+    if (extension === '.pptx') return data.subarray(0, 2).toString('ascii') === 'PK';
+    return false;
+  }
+
+  function publicRoomMedia(file) {
+    const { storageName, ...safe } = file;
+    return safe;
+  }
+
+  app.get('/api/rooms/:code/files', auth(), (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    res.json({ files: (room.mediaFiles || []).map(publicRoomMedia) });
+  });
+
+  app.post('/api/rooms/:code/files', auth(), uploadRoomMedia, asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند فایل اضافه کند.' });
+    if (!req.file) return res.status(400).json({ error: 'فایلی انتخاب نشده است.' });
+
+    room.mediaFiles ||= [];
+    if (room.mediaFiles.length >= MAX_ROOM_MEDIA_FILES) {
+      return res.status(409).json({ error: 'هر جلسه حداکثر می‌تواند ۴۰ فایل چندرسانه‌ای داشته باشد.' });
+    }
+    const totalBytes = store.rooms.reduce((sum, entry) =>
+      sum + (entry.mediaFiles || []).reduce((roomSum, item) => roomSum + Number(item.size || 0), 0), 0
+    );
+    if (totalBytes + req.file.size > MAX_ROOM_MEDIA_TOTAL_BYTES) {
+      return res.status(507).json({ error: 'فضای فایل‌های چندرسانه‌ای پر شده است؛ فایل‌های قدیمی را حذف کنید.' });
+    }
+
+    const extension = path.extname(req.file.originalname || '').toLowerCase();
+    const definition = allowedRoomMedia[extension];
+    if (!definition || !hasValidRoomMediaSignature(req.file, extension)) {
+      return res.status(400).json({ error: 'محتوای فایل با پسوند آن مطابقت ندارد.' });
+    }
+
+    const id = randomUUID();
+    const roomDirectory = path.join(MEDIA_FILES_DIR, room.id);
+    await mkdir(roomDirectory, { recursive: true });
+    const storageName = `${id}${extension}`;
+    await writeFile(path.join(roomDirectory, storageName), req.file.buffer, { flag: 'wx' });
+    const asset = {
+      id,
+      name: path.basename(req.file.originalname).slice(0, 140),
+      kind: definition.kind,
+      mimeType: definition.mime,
+      size: req.file.size,
+      createdAt: new Date().toISOString(),
+      createdBy: req.user.username,
+      storageName,
+    };
+    room.mediaFiles.push(asset);
+    try {
+      await persistStore();
+    } catch (error) {
+      room.mediaFiles = room.mediaFiles.filter((entry) => entry.id !== id);
+      await unlink(path.join(roomDirectory, storageName)).catch(() => {});
+      throw error;
+    }
+    res.status(201).json({ file: publicRoomMedia(asset) });
+  }));
+
+  app.get('/api/rooms/:code/files/:id/download', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    const file = (room.mediaFiles || []).find((entry) => entry.id === req.params.id);
+    if (!file) return res.status(404).json({ error: 'فایل پیدا نشد.' });
+    const fullPath = path.join(MEDIA_FILES_DIR, room.id, file.storageName);
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader('Content-Length', String(file.size));
+    res.setHeader('Content-Disposition', `inline; filename="media-${file.id}${path.extname(file.storageName)}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    const stream = createReadStream(fullPath);
+    stream.on('error', (error) => {
+      if (!res.headersSent) res.status(error.code === 'ENOENT' ? 404 : 500).json({ error: 'خواندن فایل ممکن نشد.' });
+      else res.destroy(error);
+    });
+    stream.pipe(res);
+  }));
+
+  app.delete('/api/rooms/:code/files/:id', auth(), asyncRoute(async (req, res) => {
+    const room = roomFor(store, req.params.code);
+    if (!room) return res.status(404).json({ error: 'جلسه پیدا نشد.' });
+    if (!isRoomModerator(room, req.user)) return res.status(403).json({ error: 'فقط مالک یا مدیر جلسه می‌تواند فایل حذف کند.' });
+    const index = (room.mediaFiles || []).findIndex((entry) => entry.id === req.params.id);
+    if (index < 0) return res.status(404).json({ error: 'فایل پیدا نشد.' });
+    const [file] = room.mediaFiles.splice(index, 1);
+    try {
+      await persistStore();
+    } catch (error) {
+      room.mediaFiles.splice(index, 0, file);
+      throw error;
+    }
+    await unlink(path.join(MEDIA_FILES_DIR, room.id, file.storageName)).catch(() => {});
+    res.json({ deleted: true });
   }));
 
   app.get('/api/rooms/:code/presentations', auth(), (req, res) => {
